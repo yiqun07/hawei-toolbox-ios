@@ -1,0 +1,27 @@
+# Xcode local state and build products
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.build/
+*.xcarchive/
+*.ipa
+*.app/
+*.dSYM/
+*.log
+__pycache__/
+*.pyc
+
+# Local settings and signing
+.env
+.env.*
+*.mobileprovision
+*.p12
+*.p8
+*.key
+*.pem
+*.cer
+*.keystore
+Secrets.xcconfig
+Local.xcconfig

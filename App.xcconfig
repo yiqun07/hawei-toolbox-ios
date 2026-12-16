@@ -1,0 +1,26 @@
+PRODUCT_NAME = $(TARGET_NAME)
+CAMPUS_CONTAINER_ID = dev.hitwh.toolbox.ios
+PRODUCT_BUNDLE_IDENTIFIER = $(CAMPUS_CONTAINER_ID)
+MARKETING_VERSION = 2.12.2
+CURRENT_PROJECT_VERSION = 27
+CODE_SIGN_STYLE = Automatic
+TARGETED_DEVICE_FAMILY = 1,2
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = 哈威工具箱
+INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.education
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+INFOPLIST_KEY_NSCameraUsageDescription = 用于拍摄雨课堂答案、扫描签到二维码和图书馆官网身份验证。
+INFOPLIST_KEY_UIFileSharingEnabled = YES
+INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES
+INFOPLIST_FILE = CampusTransport.plist
+INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription = 将你确认的通知活动添加到系统日历。
+CAMPUS_APP_GROUP = group.$(CAMPUS_CONTAINER_ID)
+CODE_SIGN_ENTITLEMENTS = CampusGroup.entitlements
+
+INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = 将下载的视频保存到相册。
