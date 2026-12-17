@@ -19,7 +19,7 @@ struct ToolboxApp: App {
 }
 
 enum Module: String, CaseIterable, Identifiable {
-    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, haxiaogong, ideas, mailbox
+    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, ideas, mailbox
     var id: Self { self }
     var card: (title: String, detail: String, icon: String, color: Color) {
         switch self {
@@ -38,7 +38,6 @@ enum Module: String, CaseIterable, Identifiable {
         case .calculators: ("实验计算工具", "测量与误差计算", "function", .mint)
         case .cloud: ("实验云存档", "登录与同步实验记录", "icloud.fill", .cyan)
         case .community: ("社区账号", "账号、反馈与管理", "person.crop.circle.fill", .pink)
-        case .haxiaogong: ("哈小工", "校园服务", "building.columns.fill", .brown)
         }
     }
 }
@@ -217,9 +216,6 @@ struct ToolboxHome: View {
             let available = ToolboxRoute.availablePath(path, disabled: disabled)
             if available != path { path = available }
         }
-        .onOpenURL { url in
-            if url.scheme == "hitwh-toolbox", url.host == "campus", !features.disabled.contains(.haxiaogong) { path = [.feature(.haxiaogong)] }
-        }
         .environmentObject(community)
         .task { try? await community.refresh() }
         .onAppear { announce = !titleSeen && !features.disabled.contains(.community) && community.storageAccount != "pending" }
@@ -261,7 +257,6 @@ struct ToolboxHome: View {
             case .rainClassroom: RainClassroom()
             case .community: NativeCommunity()
             case .cloud: LabCloudView(account: community.storageAccount).id(community.storageAccount)
-            case .haxiaogong: CampusHome()
             case .labs, .calculators:
                 if community.storageAccount == "pending" {
                     Text("请先在设置中刷新社区登录信息。")
@@ -341,7 +336,6 @@ struct ToolboxSettingsSections: View {
     var body: some View {
         Section("其他账号") {
             NavigationLink("雨课堂账号") { RainAccountSettings() }
-            CampusAccountLink()
         }
         Section("通用") {
             Toggle("显示投票推荐", isOn: $recommend)

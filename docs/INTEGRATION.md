@@ -32,7 +32,7 @@ python3 Tests/review_permissions.py
 python3 Tests/community_features.py
 ```
 
-用 Xcode 打开项目构建主应用和小组件。线上写入、消息发送、删改和签到会产生实际业务结果，联调时应使用授权测试环境或专用测试数据。
+用 Xcode 打开项目构建主应用。线上写入、消息发送、删改和签到会产生实际业务结果，联调时应使用授权测试环境或专用测试数据。
 
 ## 安装包检查
 

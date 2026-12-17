@@ -132,16 +132,6 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
-			<string>哈小工</string>
-			<key>Key</key>
-			<string>feature.haxiaogong</string>
-			<key>DefaultValue</key>
-			<true/>
-		</dict>
-		<dict>
-			<key>Type</key>
-			<string>PSToggleSwitchSpecifier</string>
-			<key>Title</key>
 			<string>哈威文件空间</string>
 			<key>Key</key>
 			<string>feature.files</string>

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum HomeLayout {
-    static let standard = "labs,rainClassroom,files,teachers,wish,haxiaogong,video"
+    static let standard = "labs,rainClassroom,files,teachers,wish,video"
     static let selectable = Module.allCases.filter { $0 != .community }
     static func weight(_ module: Module) -> Int {
         [.labs, .rainClassroom, .files].contains(module) ? 2 : 1
@@ -32,7 +32,6 @@ struct HomeCardIcon: View {
         switch module {
         case .files: "FileSpace"
         case .rainClassroom: "RainClassroom"
-        case .haxiaogong: "HaXiaoGong"
         default: nil
         }
     }

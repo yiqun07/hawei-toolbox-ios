@@ -2,7 +2,7 @@ PRODUCT_NAME = $(TARGET_NAME)
 CAMPUS_CONTAINER_ID = dev.hitwh.toolbox.ios
 PRODUCT_BUNDLE_IDENTIFIER = $(CAMPUS_CONTAINER_ID)
 MARKETING_VERSION = 2.12.2
-CURRENT_PROJECT_VERSION = 27
+CURRENT_PROJECT_VERSION = 28
 CODE_SIGN_STYLE = Automatic
 TARGETED_DEVICE_FAMILY = 1,2
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator
@@ -19,8 +19,5 @@ INFOPLIST_KEY_NSCameraUsageDescription = 用于拍摄雨课堂答案、扫描签
 INFOPLIST_KEY_UIFileSharingEnabled = YES
 INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES
 INFOPLIST_FILE = CampusTransport.plist
-INFOPLIST_KEY_NSCalendarsWriteOnlyAccessUsageDescription = 将你确认的通知活动添加到系统日历。
-CAMPUS_APP_GROUP = group.$(CAMPUS_CONTAINER_ID)
-CODE_SIGN_ENTITLEMENTS = CampusGroup.entitlements
 
 INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = 将下载的视频保存到相册。

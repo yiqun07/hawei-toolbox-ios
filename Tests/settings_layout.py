@@ -15,10 +15,17 @@ assert app.index('Section("其他账号")') < app.index('Section("通用")') < a
 assert 'HomeLayout.selectable.filter' in app and 'HomeLayout.selectable.filter' in home
 assert 'case .community: NativeCommunity()' in app
 assert 'NavigationLink("社区账号")' not in app
+assert "CampusAccountLink()" not in app and "CampusHome()" not in app
+assert "feature.haxiaogong" not in (root/"Settings.bundle/Root.plist").read_text()
+assert "CampusWidget" not in (root.parent/"HITWHToolbox.xcodeproj/project.pbxproj").read_text()
+assert 'case .seats: LibraryReservation()' in app and 'libspace.hitwh.edu.cn' in app
+assert 'legacyFolder' in (root/"Campus.swift").read_text()
 swift = "import SwiftUI\n" + app[app.index("enum Module:"):app.index("@MainActor\nfinal class FeatureSettings")]
 swift += home[home.index("enum HomeLayout"):home.index("struct HomeCardIcon")]
 swift += r'''
 precondition(!HomeLayout.selectable.contains(.community))
+precondition(Module(rawValue:"haxiaogong") == nil)
+precondition(HomeLayout.cards("teachers,haxiaogong,seats,video") == [.teachers,.seats,.video])
 precondition(HomeLayout.cards("community,community,life,teachers") == [.life,.teachers])
 precondition(!HomeLayout.cards("community").contains(.community))
 precondition(HomeLayout.cards("unknown,life,community,life,wish") == [.life,.wish])
