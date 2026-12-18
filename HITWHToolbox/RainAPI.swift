@@ -28,11 +28,11 @@ struct RainCourse: Identifiable, Hashable {
     let teacherID: String
 
     init?(_ row: RainJSON) {
-        id = row.text("classroom_id")
-        sku = row.text("course_id")
-        title = row.text("course_name")
+        id = row.text("classroom_id").isEmpty ? row.text("id") : row.text("classroom_id")
+        sku = row.text("course_id").isEmpty ? row.text("sku_id") : row.text("course_id")
+        title = row.text("course_name").isEmpty ? row.text("name") : row.text("course_name")
         let instructor = row.object("teacher")
-        teacher = instructor.text("name")
+        teacher = instructor.text("name").isEmpty ? row.text("teacher_name") : instructor.text("name")
         teacherID = instructor.text("user_id")
         avatar = RainCourse.avatarURL(instructor.text("avatar"))
         classroom = row.text("classroom_name")
@@ -135,6 +135,33 @@ struct RainChapter: Identifiable {
     let tasks: [RainTask]
 }
 
+enum RainCatalog {
+    static func expired(_ json: RainJSON) -> Bool {
+        json.text("op") == "web_redirect" || ["401","401002"].contains(json.text("errcode"))
+            || ["401","403","50000","401002"].contains(json.text("code"))
+    }
+    static func rows(_ json: RainJSON) -> [RainJSON]? {
+        if let array = json["data"] as? [RainJSON] { return array }
+        let data = json.object("data")
+        let list = data["list"] as? [RainJSON]
+        if let list, !list.isEmpty { return list }
+        return (data["classrooms"] as? [RainJSON]) ?? list
+    }
+    static func chapters(_ rows: [RainJSON], course: RainCourse) -> [RainChapter] {
+        var seen = Set<String>()
+        func collect(_ row: RainJSON, depth: Int) -> [RainTask] {
+            guard depth < 20 else { return [] }
+            if let task = RainTask(leaf:row,course:course), seen.insert(task.id).inserted { return [task] }
+            return ["section_leaf_list","leaf_list"].flatMap { key in
+                row.rows(key).flatMap { collect($0,depth:depth+1) }
+            }
+        }
+        return rows.enumerated().map { index, row in
+            RainChapter(id:index,title:row.text("name"),tasks:collect(row,depth:0))
+        }
+    }
+}
+
 struct RainLesson: Identifiable {
     let lessonIDs: [String]
     let title: String
@@ -207,6 +234,7 @@ final class RainAPI {
     }
 
     func signOut() async {
+        RainHomeSnapshot.clear()
         liveCredentials.removeAll()
         profileName = ""
         school = ""
@@ -390,7 +418,7 @@ final class RainAPI {
         if (300...399).contains(http.statusCode) || [401, 403].contains(http.statusCode) { throw RainError.signIn }
         guard (200...299).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? RainJSON else { throw RainError.response }
-        if !authentication && json.text("code") == "50000" { throw RainError.signIn }
+        if !authentication && RainCatalog.expired(json) { throw RainError.signIn }
         if path == "/v/course_meta/learning_list/", !(json["data"] is [RainJSON]) {
             let message = AssessmentFailure.note(json, fallback: "")
             if ["登录", "login", "session"].contains(where: { message.localizedCaseInsensitiveContains($0) }) { throw RainError.signIn }
@@ -411,15 +439,35 @@ final class RainAPI {
     }
 
     func courses() async throws -> [RainCourse] {
-        let json = try await get("/v/course_meta/learning_list/")
-        guard let rows = json["data"] as? [RainJSON] else { throw RainError.response }
+        guard let account = await draftNamespace() else { throw RainError.signIn }
+        let paths = ["/v/course_meta/learning_list/", "/v2/api/web/courses/list", "/v2/api/web/classroom_archive"]
+        var courses: [RainCourse] = []
         var seen = Set<String>()
-        return rows.compactMap(RainCourse.init).filter { seen.insert($0.id).inserted }
+        var valid = false
+        var expired = false
+        var failure: Error = RainError.response
+        for path in paths {
+            try Task.checkCancellation()
+            guard await draftNamespace() == account else { throw RainError.signIn }
+            do {
+                let query: [URLQueryItem] = path.hasSuffix("/list") ? [.init(name:"identity",value:"2")] : []
+                guard let rows = RainCatalog.rows(try await get(path, query:query)) else { continue }
+                let parsed = rows.compactMap(RainCourse.init)
+                if rows.isEmpty || !parsed.isEmpty { valid = true }
+                courses += parsed.filter { seen.insert($0.id).inserted }
+            } catch RainError.signIn { expired = true }
+            catch { failure = error }
+        }
+        try Task.checkCancellation()
+        guard await draftNamespace() == account else { throw RainError.signIn }
+        if courses.isEmpty && expired { throw RainError.signIn }
+        if !valid { throw failure }
+        return courses
     }
 
     func upcoming() async throws -> [RainTask] {
         let json = try await get("/v/rain_exam/get_upcoming_exam/")
-        guard let rows = json["data"] as? [RainJSON] else { throw RainError.response }
+        guard let rows = RainCatalog.rows(json) else { throw RainError.response }
         return rows.compactMap(RainTask.init(upcoming:))
     }
 
@@ -447,12 +495,7 @@ final class RainAPI {
             .init(name: "cid", value: course.id), .init(name: "sku_id", value: course.sku)
         ])
         guard let rows = json.object("data")["course_chapter"] as? [RainJSON] else { throw RainError.response }
-        return rows.enumerated().map { position, row in
-            var seen = Set<String>()
-            let tasks = row.rows("section_leaf_list").compactMap { RainTask(leaf: $0, course: course) }
-                .filter { seen.insert($0.id).inserted }
-            return RainChapter(id: position, title: row.text("name"), tasks: tasks)
-        }
+        return RainCatalog.chapters(rows,course:course)
     }
 
     func lessons(_ course: RainCourse, page: Int) async throws -> (items: [RainLesson], more: Bool) {

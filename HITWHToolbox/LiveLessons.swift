@@ -28,7 +28,6 @@ struct LiveLessonList: View {
     let paused: Bool
     @Environment(\.scenePhase) private var phase
     @State private var lessons: [ActiveLesson] = []
-    @State private var dynamicCode = false
     @State private var failure: String?
     @State private var needsLogin = false
     @State private var retryDelay = 0
@@ -65,7 +64,7 @@ struct LiveLessonList: View {
                 Section("正在上课 · 每 3 秒自动刷新") {
                     ForEach(lessons) { lesson in
                         NavigationLink {
-                            LiveRoom(api: api, lesson: lesson, dynamicCode: $dynamicCode)
+                            LiveRoom(api: api, lesson: lesson)
                         } label: {
                             HStack(spacing: 12) {
                                 RainAvatar(name: lesson.title, id: lesson.id, url: lesson.avatar)
@@ -81,9 +80,6 @@ struct LiveLessonList: View {
                 }
             }
         }
-        .alert("需要动态二维码", isPresented: $dynamicCode) {
-            Button("好", role: .cancel) {}
-        } message: { Text("请用微信扫描老师屏幕上的动态二维码，完成后再点课堂进入。") }
         .task(id: paused || phase != .active ? nil : refresh) {
             guard !paused, phase == .active else { return }
             let reader = LiveWebReader()
@@ -163,8 +159,8 @@ struct LiveResponse {
 private struct LiveRoom: View {
     let api: RainAPI
     let lesson: ActiveLesson
-    @Binding var dynamicCode: Bool
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var scheduled: [String: Date] = [:]
     @State private var attemptedEntry = false
     @State private var socket: URLSessionWebSocketTask?
     @State private var connection: Task<Void, Never>?
@@ -235,7 +231,14 @@ private struct LiveRoom: View {
             }
             while !Task.isCancelled {
                 clock = .now
-                if connected {
+                if connected && !finished && phase == .active {
+                    for (id, time) in scheduled where clock >= time {
+                        scheduled[id] = nil
+                        guard !Task.isCancelled, deadlines[id].map({ $0 > clock }) ?? true,
+                              let q = slides.map({ $0.object("problem") }).first(where: { $0.text("problemId") == id }) else { continue }
+                        attempted.insert(id)
+                        await submit(q, expired:false)
+                    }
                     for (id, limit) in deadlines where clock >= limit && !attempted.contains(id) && !sent.contains(id) && !sending.contains(id) {
                         attempted.insert(id)
                         if let q = slides.map({ $0.object("problem") }).first(where: { $0.text("problemId") == id }),
@@ -249,6 +252,7 @@ private struct LiveRoom: View {
         }
         .onDisappear {
             generation = UUID()
+            scheduled.removeAll()
             connection?.cancel()
             socket?.cancel(with: .goingAway, reason: nil)
             socket = nil
@@ -289,7 +293,7 @@ private struct LiveRoom: View {
             PhotosPicker(selection: $photo, matching: .images) {
                 Label("从相册选择签到码", systemImage: "photo")
             }
-            if scanOnly { Button("返回，换一种方式") { scanOnly = false } }
+            if scanOnly { Text("动态签到必须通过当前课堂验票。也可使用雨课堂官方客户端扫码。").font(.footnote) }
         }.disabled(busy)
     }
 
@@ -389,13 +393,20 @@ private struct LiveRoom: View {
 
     @ViewBuilder private func question(_ q: RainJSON) -> some View {
         let id = q.text("problemId")
-        let locked = !connected || sent.contains(id) || sending.contains(id) || published[id] == nil
+        let locked = !connected || finished || sent.contains(id) || sending.contains(id)
         if !id.isEmpty {
             Section(Self.questionName(q)) {
                 if !q.text("body").isEmpty { RainQuestionHTML(html: q.text("body"), base: RainAPI.origin).id(id) }
-                if published[id] == nil { Text("老师还未发题").foregroundStyle(.secondary) }
+                if published[id] == nil { Text("可先填写答案。老师发题后，已填好的答案将在 10 秒后自动提交，可取消。").font(.footnote).foregroundStyle(.secondary) }
+                if let time = scheduled[id] {
+                    Button("取消自动提交（\(max(0, Int(ceil(time.timeIntervalSince(clock))))) 秒）") {
+                        scheduled[id] = nil
+                        attempted.insert(id)
+                        lastMessage = "已取消自动提交，请手动交答案。"
+                    }.buttonStyle(.borderless)
+                }
                 else if let end = deadlines[id], !sent.contains(id) {
-                    Text(clock < end ? "剩余 \(Int(ceil(end.timeIntervalSince(clock)))) 秒 · 到时尝试提交已填答案" : "已超时，可尝试补交")
+                    Text(clock < end ? "剩余 \(Int(ceil(end.timeIntervalSince(clock)))) 秒" : "已超时，可尝试补交")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Group {
@@ -432,7 +443,7 @@ private struct LiveRoom: View {
                 let expired = (deadlines[id] ?? .distantFuture) <= clock
                 Button(sent.contains(id) ? "已提交" : sending.contains(id) ? "正在提交…" : expired ? "补交答案" : "交答案") {
                     Task { await submit(q, expired: expired) }
-                }.disabled(locked || answers[id]?.result(q) == nil)
+                }.buttonStyle(.borderless).disabled(locked || published[id] == nil || answers[id]?.result(q) == nil)
             }
         }
     }
@@ -447,7 +458,7 @@ private struct LiveRoom: View {
         } catch { status = error.toolboxMessage }
     }
     private func enter(_ code: String?) {
-        guard !busy && !finished else { return }
+        guard !busy && !finished && (!scanOnly || code != nil) else { return }
         let current = UUID()
         generation = current
         busy = true
@@ -465,6 +476,7 @@ private struct LiveRoom: View {
             do {
                 guard let account = await api.draftNamespace() else { throw RainError.signIn }
                 let key = account + "." + lessonID
+                var checkin: RainJSON = ["source":21,"lessonId":lessonID,"joinIfNotIn":true]
                 if let code {
                     let scan = try await api.request("/api/v3/app/scan", body: ["url": code])
                     let target = scan.object("data").text("value")
@@ -472,13 +484,21 @@ private struct LiveRoom: View {
                     guard scan.text("code") == "0", scannedID == lessonID else {
                         throw LessonIssue(scan.text("code") == "51203" ? "二维码已过期，请重新拍摄。" : "请使用当前课堂的有效签到码。")
                     }
+                    let verified = try await api.request("/api/v3/app/qr-code/verify",body:[
+                        "qrContent":code,"qrTime":Int64(Date().timeIntervalSince1970 * 1000)])
+                    let ticket = verified.object("data").text("ticket")
+                    guard verified.text("code") == "0", !ticket.isEmpty else {
+                        throw LessonIssue("验票未通过，请重新扫描老师屏幕上的最新二维码。")
+                    }
+                    checkin["ticket"] = ticket
                 }
                 try Task.checkCancellation()
+                guard generation == current, await api.draftNamespace() == account else { throw RainError.signIn }
                 let result: RainJSON
                 if code == nil, let cached = api.liveCredentials[key] {
                     result = cached
                 } else {
-                    result = try await api.request("/api/v3/lesson/checkin", body: ["source": 21, "lessonId": lessonID, "joinIfNotIn": true])
+                    result = try await api.request("/api/v3/lesson/checkin", body: checkin)
                 }
                 try Task.checkCancellation()
                 let data = result.object("data")
@@ -487,8 +507,8 @@ private struct LiveRoom: View {
                 if ["50070", "51203"].contains(result.text("code")) {
                     guard generation == current, !Task.isCancelled else { return }
                     api.liveCredentials[key] = nil
-                    dismiss()
-                    dynamicCode = true
+                    scanOnly = true
+                    status = "请扫描老师屏幕上的最新动态二维码"
                     return
                 }
                 guard result.text("code") == "0", !token.isEmpty, !bearer.isEmpty else {
@@ -553,8 +573,9 @@ private struct LiveRoom: View {
 
     private func submit(_ q: RainJSON, expired: Bool) async {
         let id = q.text("problemId")
-        guard connected, !sent.contains(id), !sending.contains(id),
+        guard !Task.isCancelled, connected, !finished, !sent.contains(id), !sending.contains(id),
               let result = answers[id]?.result(q), let release = published[id], !bearer.isEmpty else { return }
+        scheduled[id] = nil
         sending.insert(id)
         defer { sending.remove(id) }
         var body: RainJSON = ["problemId": id, "dt": release["dt"] ?? q["dt"] ?? 0,
@@ -591,6 +612,12 @@ private struct LiveRoom: View {
             let json = try await api.request("/api/v3/lesson/presentation/fetch", query: [.init(name:"presentation_id",value:p)], lessonBearer: bearer)
             guard let newSlides = json.object("data")["slides"] as? [RainJSON] else { throw RainError.response }
             try Task.checkCancellation()
+            scheduled.removeAll()
+            deadlines.removeAll()
+            published.removeAll()
+            answers.removeAll()
+            attempted.removeAll()
+            sent.removeAll()
             slides = newSlides
             presentation = p
             teacher = 0
@@ -602,7 +629,15 @@ private struct LiveRoom: View {
             if follow { page = teacher }
         }
         for e in history { record(e) }
+        let selected = event.object("problem").isEmpty ? event : event.object("problem")
+        let problemID = selected.text("prob").isEmpty ? selected.text("problemId") : selected.text("prob")
+        let fresh = published[problemID] == nil
         record(event)
+        if fresh, ["unlockproblem","problem"].contains(op), published[problemID] != nil,
+           let q = slides.map({ $0.object("problem") }).first(where:{ $0.text("problemId") == problemID }),
+           answers[problemID]?.result(q) != nil, !sent.contains(problemID) {
+            scheduled[problemID] = Date().addingTimeInterval(10)
+        }
         let notices = event.rows("notifications")
         if op == "location_checkin_need_sign" || notices.contains(where: { $0.text("code") == "location_checkin_need_sign" }) {
             pendingAlert = "老师发起了位置签到，请到雨课堂官方客户端操作。"
@@ -685,7 +720,7 @@ private final class LiveWebReader {
 
     func fetch() async throws -> RainJSON {
         let web: WKWebView
-        if let page {
+        if let page, !page.isLoading, page.url?.host == RainAPI.origin.host {
             web = page
         } else {
             let configuration = WKWebViewConfiguration()
@@ -707,6 +742,8 @@ private final class LiveWebReader {
             page = web
         }
         try Task.checkCancellation()
+        var finished = false
+        defer { if !finished { page = nil; web.stopLoading() } }
         let reply = try await web.callAsyncJavaScript(#"""
             if (location.origin !== origin) return {status: 0};
             const headers = {'Content-Type':'application/json','xtbz':'ykt','x-client':'app'};
@@ -734,6 +771,7 @@ private final class LiveWebReader {
               let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? RainJSON else {
             throw RainError.response
         }
+        finished = true
         return json
     }
 }

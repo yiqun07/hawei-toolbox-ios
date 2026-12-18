@@ -22,7 +22,7 @@ source += """
     let network = Recorder()
     func install(_ v: String, user: RainJSON) throws { token = v; self.user = user }
 """
-source += part(reviews, "    var storageAccount:", "    func feedbackImage").replace(
+source += part(reviews, "    var storageAccount:", "    func deleteAccount").replace(
     'UserDefaults.standard.string(forKey: "community.userID") ?? "pending"', '"pending"')
 source += "}\n" + part(reviews, "struct ReviewKind {", "private struct RatedRow:")
 source += reviews[reviews.index("private func personalReview("):]

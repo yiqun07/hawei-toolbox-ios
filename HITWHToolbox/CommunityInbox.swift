@@ -191,6 +191,7 @@ struct CommunityInbox: View {
         return VStack(alignment: .leading, spacing: 6) {
             Group {
                 switch src {
+                case "fr": Label("管理员回复了你的反馈", systemImage:"bubble.left.and.text.bubble.right")
                 case "tk": Label("发给你 " + row.text("amount") + " 张兑换券", systemImage: "ticket.fill")
                 case "ti": Label("获得称号 " + row.text("title_name"), systemImage: "medal.fill")
                 case "dm": Label(row.flag("from_admin") ? "管理员 · 回复管理员" : "我", systemImage: "bubble.left.fill")
@@ -199,6 +200,7 @@ struct CommunityInbox: View {
                 }
             }.font(.headline)
             if !body.isEmpty { Text(body) }
+            if src == "fr" { ReplyImages(row:row) }
             if !row.text("status").isEmpty { Text(row.text("status")).font(.caption).foregroundStyle(.secondary) }
             if let date = row.timestamp("created_at") { Text(date.formatted()).font(.caption).foregroundStyle(.secondary) }
         }

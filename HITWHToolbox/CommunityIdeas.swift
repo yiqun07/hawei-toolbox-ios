@@ -18,6 +18,7 @@ struct CommunityIdea: Identifiable {
     let id: Int64
     let title: String
     let options: [Option]
+    let images: [String]
     let open: Bool
     let selection: String
     let visible: Bool
@@ -28,6 +29,7 @@ struct CommunityIdea: Identifiable {
         guard let key = Int64(row.text("id")), key > 0 else { return nil }
         id = key
         title = row.text("title")
+        images = CommunityImages.keys(row)
         open = ["open", ""].contains(row.text("status"))
         var choices = row.rows("options").compactMap { value -> Option? in
             guard let key = Int64(value.text("id")), key > 0, !value.text("label").isEmpty else { return nil }
@@ -82,7 +84,7 @@ private struct IdeaList: View {
     @State private var ideas: [CommunityIdea] = []
     @State private var manager: Bool?
     @State private var award: String?
-    private var admin: Bool { session.signedIn && (manager ?? session.canManage) }
+    private var admin: Bool { session.canManage && manager != false }
     @State private var busy = false
     @State private var loading = true
     @State private var error: String?
@@ -95,7 +97,10 @@ private struct IdeaList: View {
                 Text("每个想法只能投一票，确认后不能修改。投票后或截止后可以查看票数。")
                     .font(.subheadline).foregroundStyle(.secondary)
                 if let award { Label(award, systemImage: "checkmark.seal.fill").foregroundStyle(.green) }
-                if admin { Button("新想法", systemImage: "plus") { adding = true } }
+                if admin {
+                    Text("轻点结果查看该选项的投票人。").font(.caption)
+                    Button("新想法", systemImage: "plus") { adding = true }
+                }
             }
             if loading || busy { ProgressView() }
             if let error { Text(error); Button("重新加载") { Task { await load() } } }
@@ -103,8 +108,13 @@ private struct IdeaList: View {
             ForEach(ideas) { idea in
                 Section {
                     Text(idea.title).font(.headline)
+                    ForEach(idea.images.indices,id:\.self) { n in
+                        AdminPhoto(key:idea.images[n],source:.idea,title:"投票配图 \(n+1)").id(idea.images[n])
+                    }
                     ForEach(idea.options) { option in
-                        if idea.visible { result(idea, option) }
+                        if admin {
+                            NavigationLink { IdeaVoters(idea:idea, option:option) } label: { result(idea, option) }
+                        } else if idea.visible { result(idea, option) }
                         if idea.canVote {
                             Button {
                                 pending = Action(question: "投给「\(option.label)」？投出后无法修改。", label: "确认投票",
@@ -114,7 +124,7 @@ private struct IdeaList: View {
                             }
                         }
                     }
-                    if idea.visible { Text("共 \(idea.total) 票").font(.footnote).foregroundStyle(.secondary) }
+                    if idea.visible || admin { Text("共 \(idea.total) 票").font(.footnote).foregroundStyle(.secondary) }
                     if admin {
                         if idea.open {
                             Button("截止投票") {
@@ -141,6 +151,7 @@ private struct IdeaList: View {
         }
         .sheet(isPresented: $adding) {
             NewIdea { payload in
+                guard admin else { throw AssessmentFailure.message("当前账号没有投票管理权限。") }
                 _ = try await session.request("/api/ideas", "POST", payload)
                 await load()
             }
@@ -197,6 +208,8 @@ private struct NewIdea: View {
     let send: (RainJSON) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var subject = ""
+    @State private var images: [Data] = []
+    @State private var processing = false
     @State private var options = ["", ""]
     @State private var busy = false
     @State private var error: String?
@@ -205,6 +218,7 @@ private struct NewIdea: View {
         NavigationStack {
             Form {
                 TextField("标题（2～60 字）", text: $subject, axis: .vertical)
+                FeedbackPhotos(images:$images,processing:$processing,imageOnlyAllowed:false)
                 Section("选项（每项最多 30 字）") {
                     ForEach(options.indices, id: \.self) { n in
                         HStack {
@@ -223,15 +237,56 @@ private struct NewIdea: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("发布") {
-                        guard let payload, !busy else { return }
+                        guard var payload, !busy, !processing else { return }
+                        do { try CommunityImages.add(images,to:&payload) } catch { self.error = error.toolboxMessage; return }
                         busy = true
                         Task {
                             defer { busy = false }
                             do { try await send(payload); dismiss() } catch { self.error = error.toolboxMessage }
                         }
-                    }.disabled(payload == nil)
+                    }.disabled(payload == nil || processing)
                 }
             }.disabled(busy).interactiveDismissDisabled(busy)
+        }
+    }
+}
+
+private struct IdeaVoters: View {
+    let idea: CommunityIdea
+    let option: CommunityIdea.Option
+    @EnvironmentObject private var session: CommunitySession
+    @State private var voters: [RainJSON]?
+    @State private var error: String?
+    var body: some View {
+        List {
+            if !session.canManage { Text("当前账号无权查看名单。") }
+            else if let error { Text(error) }
+            else if let voters {
+                Section("\(option.label) · \(voters.count) 人") {
+                    if voters.isEmpty { Text("还没有人投这个选项") }
+                    ForEach(voters.indices,id:\.self) { index in
+                        let row = voters[index]
+                        HStack {
+                            CommunityAvatar(row:row,size:36)
+                            Text(row.text("nickname"))
+                            if let number = CommunitySession.number(for:row) {
+                                Text(number).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            } else { ProgressView() }
+        }.navigationTitle("投票人")
+        .task(id:session.storageAccount) {
+            voters = nil; error = nil
+            guard session.canManage else { return }
+            do {
+                let result = try await session.request("/api/staff/ideas/\(idea.id)/voters")
+                guard session.canManage, !Task.isCancelled else { return }
+                guard let row = result.rows("options").first(where:{ $0.text("id") == option.id }),
+                      let items = row["voters"] as? [RainJSON] else { throw RainError.response }
+                voters = items
+            } catch { if !Task.isCancelled { self.error = error.toolboxMessage } }
         }
     }
 }

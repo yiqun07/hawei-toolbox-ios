@@ -120,6 +120,9 @@ final class RainAgendaStore: ObservableObject {
         guard !Task.isCancelled, generation == id else { return }
         missing = failures
         loaded = true
+        if let account = await api.draftNamespace(), generation == id {
+            RainHomeSnapshot.save(tasks, account:account)
+        }
         progress = nil
         if let account = await api.reminderAccount(), generation == id {
             do {
@@ -483,5 +486,94 @@ struct RainReminderSettings: View {
                 dismiss()
             } catch { self.error = error.toolboxMessage }
         }
+    }
+}
+
+@MainActor
+enum RainHomeSnapshot {
+    private static var saved: (account: String, at: Date, tasks: [RainTask])?
+    static func clear() { saved = nil }
+    static func save(_ rows: [RainTask], account: String) {
+        saved = (account,.now,RainTask.agenda(rows))
+    }
+    static func nearest(_ api: RainAPI, account: String) async throws -> RainTask? {
+        if saved?.account != account { clear() }
+        if saved == nil || Date().timeIntervalSince(saved!.at) > 900 {
+            let courses = try await api.courses()
+            var rows = (try? await api.upcoming()) ?? []
+            for offset in stride(from:0,to:courses.count,by:3) {
+                try Task.checkCancellation()
+                guard await api.draftNamespace() == account else { throw RainError.signIn }
+                await withTaskGroup(of:[RainTask].self) { group in
+                    for course in courses[offset..<min(offset+3,courses.count)] {
+                        group.addTask { (try? await api.chapters(course).flatMap(\.tasks)) ?? [] }
+                    }
+                    for await batch in group { rows += batch }
+                }
+            }
+            try Task.checkCancellation()
+            guard await api.draftNamespace() == account else { throw RainError.signIn }
+            save(rows,account:account)
+        }
+        return saved?.tasks.first { $0.deadline != nil && $0.pending(at:.now) }
+    }
+}
+
+struct RainHomeStatus: View {
+    let open: (Bool) -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var api = RainAPI()
+    @State private var live: ActiveLesson?
+    @State private var next: RainTask?
+    @State private var expired = false
+    var body: some View {
+        VStack(spacing:8) {
+            if let live {
+                status("正在上课",live.title,"dot.radiowaves.left.and.right",true)
+            } else if let next, let deadline = next.deadline, deadline > .now {
+                status("最近截止 · " + deadline.formatted(.dateTime.month().day().hour().minute()),
+                       next.course + " · " + next.title,"calendar.badge.clock",false)
+            } else if expired {
+                status("长江雨课堂","登录已过期，点此重新登录","person.crop.circle.badge.exclamationmark",false)
+            }
+        }
+        .task(id:phase) {
+            live = nil; next = nil; expired = false
+            while phase == .active && !Task.isCancelled {
+                guard let account = await api.draftNamespace() else {
+                    live = nil; next = nil; expired = false
+                    RainHomeSnapshot.clear()
+                    return
+                }
+                do {
+                    let lessons = try await api.activeLessons()
+                    guard !Task.isCancelled, await api.draftNamespace() == account else { return }
+                    live = lessons.compactMap(ActiveLesson.init).first
+                    expired = false
+                    if live == nil {
+                        let item = try await RainHomeSnapshot.nearest(api,account:account)
+                        guard !Task.isCancelled, await api.draftNamespace() == account else { return }
+                        next = item
+                    }
+                } catch RainError.signIn {
+                    live = nil; next = nil; expired = true
+                    return
+                } catch { live = nil }
+                do { try await Task.sleep(for:.seconds(60)) } catch { return }
+            }
+        }
+    }
+    private func status(_ label: String, _ text: String, _ icon: String, _ isLive: Bool) -> some View {
+        Button { open(isLive) } label: {
+            HStack(spacing:12) {
+                Image(systemName:icon).font(.title2).foregroundStyle(isLive ? Color.green : Color.blue)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text(text).font(.headline).lineLimit(2)
+                }.multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
+            }.padding(14).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:18))
+        }.buttonStyle(.plain).padding(.bottom,8)
     }
 }

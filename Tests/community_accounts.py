@@ -29,10 +29,12 @@ swift += """
 swift += part("NativeReviews", "    init() {", "struct NativeCommunity:")
 swift += part("CommunityBadges", "extension CommunitySession", "struct CountDot:")
 swift = swift.replace("UserDefaults.standard", "Fixture.shared")
+swift = swift.replace("URL.applicationSupportDirectory", "Fixture.shared.testDirectory")
 assert all(name not in swift for name in ["SecItem", "URLSession", "UserDefaults"])
 swift += r'''
 @MainActor final class Fixture {
     static let shared = Fixture()
+    let testDirectory = URL.temporaryDirectory.appending(path:UUID().uuidString)
     var items: [String: Data] = [:]
     var prefs: [String: Any] = [:]
     var locked = false
@@ -40,6 +42,7 @@ swift += r'''
     var reply: RainJSON = [:]
     var headers: [String] = []
     var delayed: CheckedContinuation<Void, Never>?
+    func removeObject(forKey key: String) { prefs.removeValue(forKey:key) }
     func dictionary(forKey key: String) -> RainJSON? { prefs[key] as? RainJSON }
     func string(forKey key: String) -> String? { prefs[key] as? String }
     func set(_ data: Any, forKey key: String) { prefs[key] = data }
@@ -147,6 +150,28 @@ swift += r'''
         try remove.forgetOther()
         precondition(remove.storageAccount == "21" && CommunitySession().otherProfile == nil)
         print("PASS independent expiration, no automatic account takeover, explicit login, logout and removing the alternate")
+        f.items = snapshot
+        let deletion = CommunitySession()
+        f.reply = ["ok":true,"user":a]
+        try await deletion.refresh()
+        f.status = 401
+        await rejected { try await deletion.deleteAccount(account:"21",password:"bad") }
+        precondition(deletion.signedIn && deletion.storageAccount == "21")
+        f.status = 200
+        let before = f.headers.count
+        await rejected { try await deletion.deleteAccount(account:"22",password:"test") }
+        await rejected { try await deletion.deleteAccount(account:"21",password:"") }
+        precondition(f.headers.count == before)
+        try await deletion.deleteAccount(account:"21",password:"test")
+        precondition(!deletion.signedIn && CommunitySession().otherProfile?.text("id") == "22")
+        f.reply = ["ok":true,"user":b]
+        try await deletion.switchAccount()
+        precondition(deletion.operatorOnly)
+        await rejected { _ = try await deletion.request("/api/staff/announcement","POST",["action":"disable"]) }
+        _ = try await deletion.request("/api/staff/ideas/1/voters")
+        try deletion.install("",user:[:])
+        await rejected { _ = try await deletion.request("/api/staff/ideas/1/voters") }
+        print("PASS deletion credentials and isolation, admin-only publishing and staff voter visibility")
     }
 }
 '''

@@ -65,3 +65,172 @@ struct ToolboxUpdateCheck: View {
         }.navigationTitle("检查更新").navigationBarTitleDisplayMode(.inline)
     }
 }
+
+struct ToolboxBulletin: Identifiable {
+    let id: String
+    let title: String
+    let body: String
+
+    init?(_ json: RainJSON, seen: String) {
+        let key = json.text("id")
+        let text = json.text("body").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard json.flag("enabled"), !key.isEmpty, key != seen, !text.isEmpty else { return nil }
+        id = key
+        title = json.text("title").isEmpty ? "校园公告" : json.text("title")
+        body = text
+    }
+
+    static func latest() async -> Self? {
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        guard let url = URL(string:"https://jumaoqaq.pages.dev/announcement.json?t=\(minute)"),
+              let (bytes, response) = try? await URLSession.shared.data(for: URLRequest(url:url, timeoutInterval:10)),
+              response.url?.host == url.host, response.url?.scheme == "https",
+              (response as? HTTPURLResponse)?.statusCode == 200, bytes.count < 65536,
+              let row = try? JSONSerialization.jsonObject(with: bytes) as? RainJSON else { return nil }
+        return Self(row, seen:UserDefaults.standard.string(forKey:"notice.lastID") ?? "")
+    }
+
+    static func payload(_ title: String, _ body: String) -> RainJSON? {
+        let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        let text = body.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (2...80).contains(name.utf16.count), (1...3000).contains(text.utf16.count) else { return nil }
+        return ["action":"send","title":name,"body":text]
+    }
+}
+
+struct BulletinEditor: View {
+    @EnvironmentObject private var session: CommunitySession
+    @State private var title = ""
+    @State private var bodyText = ""
+    @State private var status = ""
+    @State private var active = false
+    @State private var busy = false
+    @State private var confirming = false
+    @State private var closing = false
+
+    var body: some View {
+        Form {
+            if session.admin {
+                if busy { ProgressView() }
+                if !status.isEmpty { Text(status).font(.subheadline) }
+                Section("全局公告") {
+                    TextField("标题（2～80 字）",text:$title,axis:.vertical)
+                    TextField("正文（最多 3000 字）",text:$bodyText,axis:.vertical).lineLimit(5...15)
+                    Button("发布公告") { closing = false; confirming = true }
+                        .disabled(ToolboxBulletin.payload(title,bodyText) == nil)
+                    if active {
+                        Button("关闭当前公告",role:.destructive) { closing = true; confirming = true }
+                    }
+                }
+            } else { Text("当前账号无权发布公告。") }
+        }.navigationTitle("发公告").disabled(busy)
+        .task { await update(nil) }
+        .confirmationDialog(closing ? "关闭当前全局公告？" : "覆盖当前公告并发布给所有用户？",
+                            isPresented:$confirming,titleVisibility:.visible) {
+            Button(closing ? "关闭公告" : "确认发布",role:.destructive) {
+                let payload = closing ? ["action":"disable"] : ToolboxBulletin.payload(title,bodyText)
+                if let payload { Task { await update(payload) } }
+            }
+        }
+    }
+
+    private func update(_ payload: RainJSON?) async {
+        guard session.admin, !busy else { return }
+        busy = true; defer { busy = false }
+        do {
+            if let payload {
+                _ = try await session.request("/api/staff/announcement","POST",payload)
+                active = payload.text("action") == "send"
+                status = active ? "公告已发布" : "公告已关闭"
+            } else {
+                let current = try await session.request("/api/announcement")
+                let row = current["announcement"] == nil ? current : current.object("announcement")
+                active = row.flag("enabled") && !row.text("id").isEmpty
+                title = row.text("title"); bodyText = row.text("body")
+                status = active ? "公告正在展示" : "暂无启用的公告"
+            }
+        } catch { status = error.toolboxMessage }
+    }
+}
+
+struct CommunityTermsLinks: View {
+    var body: some View {
+        NavigationLink("用户协议") { CommunityTerms(privacy:false) }
+        NavigationLink("隐私政策") { CommunityTerms(privacy:true) }
+    }
+}
+
+struct CommunityTerms: View {
+    let privacy: Bool
+    var body: some View {
+        List {
+            Section("关于本应用") {
+                Text("哈威工具箱是个人开发的非官方校园工具。社区与网页版共用账号，可从设置中的意见反馈联系维护者。")
+            }
+            if privacy {
+                Section("账号与社区") {
+                    Text("登录和注册会把昵称和密码发送至社区服务。此 App 只在本机钥匙串保存登录凭证，不保存密码。社区服务处理账号编号、登录与使用记录、贡献值、称号、评价、投票、收藏、消息和上传的内容。")
+                    Text("公开评价可能展示头像、昵称、编号和称号。管理员及运营管理员可按选项查看投票人。请勿在图片和文字中暴露个人信息。")
+                }
+                Section("设备和第三方服务") {
+                    Text("本机会保存设置、消息缓存、下载、实验记录与草稿。使用相关功能时，应用会请求所需的相机、照片或通知权限。可以在系统设置中调整权限。")
+                    Text("应用会向项目网站读取公告。访问学校、雨课堂、文件及视频服务时，请求由相应平台处理。网页登录状态由系统网页组件管理。")
+                }
+                Section("管理个人信息") {
+                    Text("可以修改昵称和头像，移除本机登录，或输入当前密码注销社区账号。注销后个人社区内容会按服务端规则清理，公共条目可匿名保留。退出或注销社区账号不会清除其他平台的登录与本地下载。")
+                }
+            } else {
+                Section("使用约定") {
+                    Text("仅使用本人有权使用的账号和内容，妥善保管登录信息。不得冒用身份、批量刷票、干扰服务或规避学校的认证与签到要求。")
+                    Text("对发表的文字与图片负责。尊重他人的隐私与知识产权，不发布侮辱、骚扰、虚假或侵权内容。违规内容可能被处理，账号使用可能受到限制。")
+                }
+                Section("课程与数据") {
+                    Text("课表、提醒和学习工具仅作辅助。请遵守课堂规则，核对提交内容与截止时间，以官方平台记录为准。重要文件请另行备份。")
+                }
+            }
+        }.navigationTitle(privacy ? "隐私政策" : "用户协议").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct CommunityConsent: View {
+    @Binding var agreed: Bool
+    var body: some View {
+        Toggle("我已阅读并同意以下条款",isOn:$agreed)
+        CommunityTermsLinks()
+    }
+}
+
+struct DeleteCommunityAccount: View {
+    @EnvironmentObject private var session: CommunitySession
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var confirm = false
+    @State private var busy = false
+    @State private var failure: String?
+    let account: String
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("当前账号",value:session.user.text("nickname") + (session.communityNumber ?? ""))
+                Text("注销不可恢复。该账号的评价、回复、头像、收藏、投票、消息、称号与上传的图片等将被清理。添加的老师、课程和地点等公共条目可匿名保留。备用账号不会注销。")
+                SecureField("当前密码",text:$password).textContentType(.password)
+                if let failure { Text(failure).foregroundStyle(.red) }
+                Button("注销当前社区账号",role:.destructive) { confirm = true }
+                    .disabled(password.isEmpty || session.storageAccount != account || !session.signedIn)
+            }
+        }.navigationTitle("注销账号").disabled(busy)
+        .onChange(of:session.storageAccount) { _, next in if next != account { password = ""; dismiss() } }
+        .confirmationDialog("永久注销 \(session.user.text("nickname"))？该操作无法撤销。",
+                            isPresented:$confirm,titleVisibility:.visible) {
+            Button("确认注销",role:.destructive) {
+                guard !busy else { return }
+                busy = true
+                Task {
+                    defer { password = ""; busy = false }
+                    do { try await session.deleteAccount(account:account,password:password); dismiss() }
+                    catch { failure = error.toolboxMessage }
+                }
+            }
+        }
+    }
+}

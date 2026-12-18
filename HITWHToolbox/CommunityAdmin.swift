@@ -183,6 +183,7 @@ private struct CommunityModeration: View {
                         }
                         ForEach(row.data.rows("replies").map { AdminRow(data: $0) }) { reply in
                             Text(reply.data.text("nickname") + "： " + reply.data.text("body")).font(.footnote)
+                            ReplyImages(row:reply.data)
                         }
                         Button("回复") {
                             editor = AdminAction(title: "回复反馈", path: "/api/feedback/\(row.id)/reply", method: "POST", field: "body")
@@ -265,9 +266,11 @@ private struct CommunityModeration: View {
             }
         }
         .sheet(item: $editor) { pending in
-            AdminEditor(action: pending) { value in
+            AdminEditor(action: pending) { value, images in
                 guard let field = pending.field else { return }
-                try await perform(pending, body: [field: value])
+                var body: RainJSON = [field:value]
+                if pending.path.hasPrefix("/api/feedback/") { try CommunityImages.add(images,to:&body) }
+                try await perform(pending, body: body)
             }
         }
     }
@@ -315,7 +318,10 @@ private struct CommunityModeration: View {
 
 private struct AdminEditor: View {
     let action: AdminAction
-    let submit: (String) async throws -> Void
+    let submit: (String,[Data]) async throws -> Void
+    @State private var images: [Data] = []
+    @State private var processing = false
+    private var feedback: Bool { action.path.hasPrefix("/api/feedback/") && action.path.hasSuffix("/reply") }
     @Environment(\.dismiss) private var dismiss
     @State private var value = ""
     @State private var error: String?
@@ -327,6 +333,7 @@ private struct AdminEditor: View {
                 if action.field == "password" {
                     SecureField("新密码（至少 8 位）", text: $value)
                 } else {
+                    if feedback { FeedbackPhotos(images:$images,processing:$processing,imageOnlyAllowed:false) }
                     Section("回复内容") {
                         TextEditor(text: $value).frame(minHeight: 100).accessibilityLabel("回复内容")
                     }
@@ -343,12 +350,12 @@ private struct AdminEditor: View {
                             sending = true
                             defer { sending = false }
                             do {
-                                try await submit(action.field == "password" ? value : value.trimmingCharacters(in: .whitespacesAndNewlines))
+                                try await submit(action.field == "password" ? value : value.trimmingCharacters(in: .whitespacesAndNewlines), images)
                                 dismiss()
                             } catch { self.error = error.toolboxMessage }
                         }
                     }
-                    .disabled(sending || (action.field == "password" ? value.utf16.count < 8
+                    .disabled(sending || processing || (action.field == "password" ? value.utf16.count < 8
                               : value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || value.utf16.count > 500))
                 }
             }

@@ -2,11 +2,15 @@
 
 社区维护的 iOS 移植版。基于 [jumaoQAQ/hitwh-toolbox](https://github.com/jumaoQAQ/hitwh-toolbox) 的 `2b14b4e`，适用于 iOS / iPadOS 17 及以上。
 
-## iOS 2.12.2 · 构建 28 测试版
+## iOS 2.15.2 · 构建 29 测试版
 
-**[下载 iOS 测试版](https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/v2.12.2-beta.28)** · [全部版本](https://github.com/yiqun07/hawei-toolbox-ios/releases) · [历史安装包及校验值](https://github.com/yiqun07/hawei-toolbox-ios/tree/archive/ipa)
+**[下载 iOS 测试版](https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/v2.15.2-beta.29)** · [全部版本](https://github.com/yiqun07/hawei-toolbox-ios/releases) · [历史安装包及校验值](https://github.com/yiqun07/hawei-toolbox-ios/tree/archive/ipa)
 
 在 Releases 的 Assets 中下载以 .ipa 结尾的安装包。请先核对 SHA-256，再用自己的签名安装。源码压缩包用于开发。测试版连接正式社区，提交评价和发送消息会产生实际记录。
+
+登录注册前请阅读应用内协议。使用课堂预填时，已选的答案会在收到老师发题事件约 10 秒后提交，可在倒计时中取消。动态签到须提供老师展示的有效二维码。测试账号请使用独立环境，勿在正式服务测试注销或公告发布。
+
+## iOS 2.12.2 · 构建 28
 
 - 哈小工已拆分为独立 App。工具箱移除了哈小工功能卡、学校账号入口、系统功能开关和日程小组件。
 - 现有首页布局跳过旧卡片，保留其余卡片顺序。图书馆预约和下载管理仍可使用，旧目录中的下载文件仍可读取。

@@ -1,23 +1,24 @@
 import SwiftUI
+import WebKit
 
 enum HomeLayout {
     static let standard = "labs,rainClassroom,files,teachers,wish,video"
     static let selectable = Module.allCases.filter { $0 != .community }
-    static func weight(_ module: Module) -> Int {
-        [.labs, .rainClassroom, .files].contains(module) ? 2 : 1
+    static func weight(_ module: Module, compact: Bool = false) -> Int {
+        !compact && [.labs, .rainClassroom, .files].contains(module) ? 2 : 1
     }
-    static func cards(_ order: String) -> [Module] {
+    static func cards(_ order: String, compact: Bool = false) -> [Module] {
         var result: [Module] = []
         for id in order.split(separator: ",") {
-            if let m = Module(rawValue: String(id)), selectable.contains(m), !result.contains(m), used(result) + weight(m) <= 10 { result.append(m) }
+            if let m = Module(rawValue: String(id)), selectable.contains(m), !result.contains(m), used(result, compact: compact) + weight(m, compact: compact) <= 10 { result.append(m) }
         }
         return result.isEmpty ? [.labs] : result
     }
-    static func used(_ items: [Module]) -> Int { items.reduce(0) { $0 + weight($1) } }
-    static func rows(_ items: [Module]) -> [[Module]] {
+    static func used(_ items: [Module], compact: Bool = false) -> Int { items.reduce(0) { $0 + weight($1, compact: compact) } }
+    static func rows(_ items: [Module], compact: Bool = false) -> [[Module]] {
         var rows: [[Module]] = []
         for item in items {
-            if let last = rows.last, used(last) + weight(item) <= 2 { rows[rows.count - 1].append(item) }
+            if let last = rows.last, used(last, compact: compact) + weight(item, compact: compact) <= 2 { rows[rows.count - 1].append(item) }
             else { rows.append([item]) }
         }
         return rows
@@ -57,7 +58,9 @@ struct HomeEditor: View {
     @Binding var order: String
     @EnvironmentObject private var features: FeatureSettings
     @Environment(\.dismiss) private var dismiss
-    private var items: [Module] { HomeLayout.cards(order) }
+    @AppStorage("home.compact") private var compact = false
+    // Keep the full configured order even if the larger layout temporarily hides its tail.
+    private var items: [Module] { HomeLayout.cards(order, compact: true) }
 
     private func save(_ items: [Module]) {
         order = items.map(\.rawValue).joined(separator: ",")
@@ -66,7 +69,12 @@ struct HomeEditor: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("已用 \(HomeLayout.used(items))/10 格") {
+                Toggle("全部使用双列小卡", isOn: $compact)
+                if HomeLayout.used(items, compact: compact) > 10 {
+                    Text("标准布局最多显示 10 格，超出的卡片会暂时隐藏。切回双列小卡可以恢复显示。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("已用 \(HomeLayout.used(items, compact: compact))/10 格") {
                     ForEach(items) { item in
                         HStack {
                             Button("移出" + item.card.title, systemImage: "minus.circle.fill") {
@@ -77,7 +85,7 @@ struct HomeEditor: View {
                             HomeCardIcon(module: item, size: 30)
                             Text(item.card.title)
                             NewCardLabel(module: item)
-                            if let pair = HomeLayout.rows(items).first(where: { $0.count == 2 && $0.contains(item) }),
+                            if let pair = HomeLayout.rows(items, compact: compact).first(where: { $0.count == 2 && $0.contains(item) }),
                                let left = items.firstIndex(of: pair[0]), let right = items.firstIndex(of: pair[1]) {
                                 Button("左右换位", systemImage: "arrow.left.arrow.right") {
                                     var copy = items
@@ -107,10 +115,10 @@ struct HomeEditor: View {
                                 Text(item.card.title)
                                 NewCardLabel(module: item)
                                 Spacer()
-                                Text("\(HomeLayout.weight(item)) 格").font(.caption).foregroundStyle(.secondary)
+                                Text("\(HomeLayout.weight(item, compact: compact)) 格").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        .disabled(HomeLayout.used(items) + HomeLayout.weight(item) > 10)
+                        .disabled(HomeLayout.used(items, compact: compact) + HomeLayout.weight(item, compact: compact) > 10)
                     }
                 }
                 Button("恢复默认布局") { order = HomeLayout.standard }
@@ -312,6 +320,14 @@ struct ToolboxCredits: View {
                 NavigationLink("更新日志") { ToolboxChanges() }
             }
             Section("感谢早期贡献者") { Text("栋梁之才、墩猫、季秋羽、路飞、千夏、_aso_、长空") }
+            NavigationLink("支持作者") { SupportAuthor() }
+        }.navigationTitle("关于与致谢")
+    }
+}
+
+struct SupportAuthor: View {
+    var body: some View {
+        List {
             Section("感谢赞赏支持") {
                 Text("南下、风、清弦、片叶沾身、Isac、Toward dusk、Chromium 30元")
                 Text("赞赏完全自愿，用于项目经费。累计赞赏满 20 元可通过意见反馈联系橘猫，凭截图申请 1～8 字的红色渐变专属称号，由管理员审核。")
@@ -320,6 +336,48 @@ struct ToolboxCredits: View {
                     Image("SupportCode").resizable().scaledToFit().accessibilityLabel("橘猫 QAQ 微信赞赏码")
                 }
             }
-        }.navigationTitle("关于与致谢")
+        }.navigationTitle("支持作者")
+    }
+}
+
+struct HomePreferences: View {
+    @AppStorage("home.compact") private var compact = false
+    @AppStorage("home.voteButton") private var floating = true
+    @AppStorage("cards.recommend.ideas") private var recommend = true
+    @AppStorage("home.card.order") private var order = HomeLayout.standard
+    @AppStorage("appearance") private var appearance = "system"
+    @State private var editor = false
+    @State private var resetting = false
+    @State private var cleared = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("全部使用双列小卡", isOn: $compact)
+                Toggle("显示右下角投票按钮", isOn: $floating)
+                Button("管理首页卡片") { editor = true }
+            } footer: {
+                Text("关闭浮动按钮后仍可从功能卡或更多功能进入投票。布局仅保存在本机。")
+            }
+            Section {
+                Button("清除网页和图片缓存") {
+                    URLCache.shared.removeAllCachedResponses()
+                    Task {
+                        await WKWebsiteDataStore.default().removeData(
+                            ofTypes: [WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeDiskCache], modifiedSince: .distantPast)
+                        cleared = true
+                    }
+                }
+                Button("恢复默认设置", role: .destructive) { resetting = true }
+            } footer: { Text("清除缓存不会退出账号，也不会删除下载、实验记录或草稿。") }
+        }.navigationTitle("首页与偏好设置")
+        .sheet(isPresented: $editor) { HomeEditor(order: $order) }
+        .alert("缓存已清除", isPresented: $cleared) { Button("好") {} }
+        .confirmationDialog("恢复默认布局、投票按钮、推荐与跟随系统外观？", isPresented: $resetting, titleVisibility: .visible) {
+            Button("恢复默认设置", role: .destructive) {
+                compact = false; floating = true; recommend = true
+                order = HomeLayout.standard; appearance = "system"
+            }
+        } message: { Text("账号、功能开关和个人数据保持不变。") }
     }
 }

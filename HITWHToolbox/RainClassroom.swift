@@ -19,7 +19,10 @@ struct RainClassroom: View {
 
     @State private var api = RainAPI()
     @StateObject private var agenda = RainAgendaStore()
-    @State private var tab = Tab.courses
+    @State private var tab: Tab
+    init(initial: String = "课程") {
+        _tab = State(initialValue: Tab(rawValue: initial) ?? .courses)
+    }
     @State private var courses: [RainCourse] = []
     @State private var identity = ""
     @State private var loading = true
@@ -224,7 +227,9 @@ struct RainClassroom: View {
         }
         do {
             let result = try await api.courses()
-            try? await api.syncProfile()
+            do { try await api.syncProfile() }
+            catch RainError.signIn { throw RainError.signIn }
+            catch { /* Profile labels are optional when courses loaded. */ }
             try Task.checkCancellation()
             guard generation == id else { return }
             identity = [api.profileName, api.school].filter { !$0.isEmpty }.joined(separator: " · ")

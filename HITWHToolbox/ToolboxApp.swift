@@ -100,13 +100,17 @@ struct ToolboxHome: View {
     @State private var path: [ToolboxRoute] = []
     @AppStorage("home.card.order") private var order = HomeLayout.standard
     @State private var managing = false
+    @AppStorage("home.compact") private var compact = false
+    @AppStorage("home.voteButton") private var voteButton = true
+    @State private var bulletin: ToolboxBulletin?
+    @State private var rainTab = "课程"
     @AppStorage("titles.notice.293") private var titleSeen = false
     @AppStorage("cards.notice.293.23") private var newSeen = false
     @AppStorage("cards.recommend.ideas") private var recommend = true
     @State private var announce = false
     private var newCards: [Module] { [Module.life, .ideas, .mailbox].filter { !features.disabled.contains($0) && !visible.contains($0) } }
     private var pollBadges: Bool { scene == .active && community.signedIn && !features.disabled.contains(.community) }
-    private var visible: [Module] { HomeLayout.cards(order).filter { !features.disabled.contains($0) } }
+    private var visible: [Module] { HomeLayout.cards(order, compact: compact).filter { !features.disabled.contains($0) } }
 
 
     var body: some View {
@@ -120,11 +124,17 @@ struct ToolboxHome: View {
                         Button("关闭提示", systemImage: "xmark") { newSeen = true }.labelStyle(.iconOnly).padding(.leading, 4)
                     }.padding(14).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
                 }
+                if !features.disabled.contains(.rainClassroom) {
+                    RainHomeStatus { live in
+                        rainTab = live ? "正在上课" : "作业"
+                        path.append(.feature(.rainClassroom))
+                    }
+                }
                 VStack(spacing: 12) {
-                    ForEach(HomeLayout.rows(visible), id: \.self) { row in
+                    ForEach(HomeLayout.rows(visible, compact: compact), id: \.self) { row in
                         HStack(spacing: 12) {
                             ForEach(row) { module in homeCard(module) }
-                            if row.count == 1, let only = row.first, HomeLayout.weight(only) == 1 {
+                            if row.count == 1, let only = row.first, HomeLayout.weight(only, compact: compact) == 1 {
                                 Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
                             }
                         }
@@ -157,7 +167,18 @@ struct ToolboxHome: View {
                 }
                 Link("项目源码与许可", destination: URL(string: "https://github.com/jumaoQAQ/hitwh-toolbox")!)
                     .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 20)
+                if voteButton && !features.disabled.contains(.ideas) { Color.clear.frame(height: 54) }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if voteButton && !features.disabled.contains(.ideas) {
+                    NavigationLink(value: ToolboxRoute.feature(.ideas)) {
+                        Label("投票", systemImage: "chart.bar.fill").font(.subheadline.bold())
+                            .padding(.horizontal, 16).frame(minHeight: 46).background(.tint, in: Capsule())
+                            .foregroundStyle(.white).overlay(alignment: .topTrailing) { CountDot(value: community.openVotes) }
+                    }.buttonStyle(.plain).padding(.bottom, 10)
+                }
+            }
+            .onAppear { rainTab = "课程" }
             .padding(.horizontal, 16)
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("哈威工具箱")
@@ -218,6 +239,25 @@ struct ToolboxHome: View {
         }
         .environmentObject(community)
         .task { try? await community.refresh() }
+        .task(id: scene == .active) {
+            while scene == .active && !Task.isCancelled {
+                if let message = await ToolboxBulletin.latest(), !Task.isCancelled { bulletin = message }
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+        .sheet(item: $bulletin) { item in
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(item.title).font(.title2.bold())
+                        Text(item.body).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                }
+                .navigationTitle("公告").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("知道了") { bulletin = nil } }
+            }.presentationDetents([.medium, .large])
+             .onDisappear { UserDefaults.standard.set(item.id, forKey: "notice.lastID") }
+        }
         .onAppear { announce = !titleSeen && !features.disabled.contains(.community) && community.storageAccount != "pending" }
         .alert("称号系统上线了", isPresented: $announce) {
             Button("前往我的称号") { titleSeen = true; path.append(.titles) }
@@ -254,7 +294,7 @@ struct ToolboxHome: View {
             case .files: CampusBrowser(title: "哈威文件空间", url: URL(string: "https://hitwh.space")!)
             case .seats: LibraryReservation()
             case .teachers, .courses: NativeReviews(kind: ReviewKind(teacher: module == .teachers))
-            case .rainClassroom: RainClassroom()
+            case .rainClassroom: RainClassroom(initial: rainTab)
             case .community: NativeCommunity()
             case .cloud: LabCloudView(account: community.storageAccount).id(community.storageAccount)
             case .labs, .calculators:
@@ -275,7 +315,7 @@ struct ToolboxHome: View {
     }
 
     private func homeCard(_ module: Module) -> some View {
-        let big = HomeLayout.weight(module) == 2
+        let big = HomeLayout.weight(module, compact: compact) == 2
         return NavigationLink(value: ToolboxRoute.feature(module)) {
             VStack(alignment: .leading, spacing: big ? 8 : 4) {
                 HStack {
@@ -338,10 +378,14 @@ struct ToolboxSettingsSections: View {
             NavigationLink("雨课堂账号") { RainAccountSettings() }
         }
         Section("通用") {
+            NavigationLink("首页与偏好设置") { HomePreferences() }
             Toggle("显示投票推荐", isOn: $recommend)
+            NavigationLink("下载管理") { CampusDownloads() }
+            NavigationLink("支持作者") { SupportAuthor() }
             NavigationLink("检查更新") { ToolboxUpdateCheck() }
             NavigationLink("关于与致谢") { ToolboxCredits() }
         }
+        Section("隐私与条款") { CommunityTermsLinks() }
         Section("显示设置") {
             Picker("显示模式", selection: $appearance) {
                 Text("跟随系统").tag("system")
@@ -351,6 +395,10 @@ struct ToolboxSettingsSections: View {
         }
         Section {
             Button("打开系统设置") { openToolboxSystemSettings() }
+            Button("通知权限") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            LabeledContent("后台 App 刷新", value: UIApplication.shared.backgroundRefreshStatus == .available ? "可用" : "受限或已关闭")
         }
     }
 }

@@ -125,7 +125,11 @@ final class CommunitySession: ObservableObject {
         if (path.hasPrefix("/api/titles") || path == "/api/me/title") && !signedIn {
             throw AssessmentFailure.message("请先登录社区账号。")
         }
-        if path.hasPrefix("/api/staff/") && !canManage { throw AssessmentFailure.message("当前账号没有称号管理权限。") }
+        if path == "/api/staff/announcement" && !admin { throw AssessmentFailure.message("仅完整管理员可发布公告。") }
+        if path.hasPrefix("/api/staff/") && !canManage { throw AssessmentFailure.message("当前账号没有管理权限。") }
+        if path == "/api/me/delete" && (!signedIn || method != "POST" || body?.text("password").isEmpty != false) {
+            throw AssessmentFailure.message("请输入当前账号的密码。")
+        }
         if path.hasPrefix("/api/users/") && path.hasSuffix("/messages") && !admin {
             throw AssessmentFailure.message("仅完整管理员可以发起私信。")
         }
@@ -183,24 +187,43 @@ final class CommunitySession: ObservableObject {
             throw AssessmentFailure.message(message.isEmpty ? "评分请求过于频繁，请稍后重试。" : message)
         }
         if status == 401, checkingOther { throw LoginError.expired }
-        if status == 401, !credential.isEmpty, !path.hasPrefix("/api/admin/") { try install("", user: [:]) }
+        if status == 401, !credential.isEmpty, path != "/api/me/delete", !path.hasPrefix("/api/admin/") { try install("", user: [:]) }
         guard (200..<300).contains(status), json["ok"] as? Bool == true else {
             throw AssessmentFailure.message(json.text("message").isEmpty ? "请求未完成（\(status)），请重试。" : json.text("message"))
         }
         return json
     }
 
-    func feedbackImage(key: String) async throws -> Data {
-        guard signedIn, canManage, !key.isEmpty, !key.contains(".."),
+    func deleteAccount(account: String, password: String) async throws {
+        guard signedIn, account == storageAccount, let id = Int64(account), id > 0, !password.isEmpty else {
+            throw AssessmentFailure.message("请确认当前账号和密码。")
+        }
+        _ = try await request("/api/me/delete", "POST", ["password":password])
+        try install("",user:[:])
+        UserDefaults.standard.removeObject(forKey:"community.badges." + account)
+        for kind in ["reviews","messages"] {
+            let file = URL.applicationSupportDirectory.appending(path:"CommunityCache",directoryHint:.isDirectory)
+                .appending(path:account + "-" + kind + ".json")
+            try? FileManager.default.removeItem(at:file)
+        }
+    }
+
+    enum PhotoSource: String {
+        case feedback = "feedback/image"
+        case reply = "feedback/reply/image"
+        case idea = "idea/image"
+    }
+    func feedbackImage(key: String, source: PhotoSource = .feedback) async throws -> Data {
+        guard signedIn, source != .feedback || canManage, !key.isEmpty, !key.contains(".."),
               let encoded = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: "https://teacher-rating-api.pages.dev/api/feedback/image/" + encoded) else { throw RainError.response }
+              let url = URL(string: "https://teacher-rating-api.pages.dev/api/" + source.rawValue + "/" + encoded) else { throw RainError.response }
         let startingGeneration = generation
         let credential = token
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("ios", forHTTPHeaderField: "X-Client")
         request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization")
         let (data, response) = try await network.data(for: request)
-        guard generation == startingGeneration, canManage, (response as? HTTPURLResponse)?.statusCode == 200,
+        guard generation == startingGeneration, signedIn, source != .feedback || canManage, (response as? HTTPURLResponse)?.statusCode == 200,
               response.mimeType?.hasPrefix("image/") == true, data.count < 8_000_000 else { throw RainError.response }
         return data
     }
@@ -289,6 +312,7 @@ private struct CommunityAccountForm: View {
     let inSettings: Bool
     @EnvironmentObject private var features: FeatureSettings
     @EnvironmentObject private var session: CommunitySession
+    @State private var agreed = false
     @State private var register = false
     @State private var nickname = ""
     @State private var password = ""
@@ -356,6 +380,8 @@ private struct CommunityAccountForm: View {
                     if !features.disabled.contains(.wish) { Button("许愿盒") { editor = .suggestion } }
                     if session.canManage { Button("社区管理后台") { admin = true }.badge(session.pendingFeedback + session.pendingReports) }
                 }
+                if session.admin { NavigationLink("发公告") { BulletinEditor().id(session.storageAccount) } }
+                NavigationLink("注销账号") { DeleteCommunityAccount(account:session.storageAccount) }
                 Button("退出当前账号", role: .destructive) {
                     run {
                         _ = try await session.request("/api/auth/logout", "POST")
@@ -372,6 +398,7 @@ private struct CommunityAccountForm: View {
                     }.pickerStyle(.segmented)
                     TextField("昵称", text: $nickname).textContentType(.username).textInputAutocapitalization(.never)
                     SecureField("密码", text: $password).textContentType(register ? .newPassword : .password)
+                    CommunityConsent(agreed:$agreed)
                     Button(register ? "注册账号" : "登录") {
                         run {
                             let reply = try await session.request(register ? "/api/auth/register" : "/api/auth/login", "POST",
@@ -380,7 +407,7 @@ private struct CommunityAccountForm: View {
                             try session.install(reply.text("token"), user: reply.object("user"))
                             password = ""
                         }
-                    }.disabled(nickname.isEmpty || password.isEmpty || (register && password.count < 8))
+                    }.disabled(!agreed || nickname.isEmpty || password.isEmpty || (register && password.count < 8))
                 }
             }
             if busy { ProgressView() }
@@ -398,6 +425,7 @@ private struct CommunityAccountForm: View {
         }
         .task { do { try await session.refresh(); await session.updateBadges() } catch { self.error = error.toolboxMessage } }
         .task(id: session.storageAccount) {
+            password = ""; newPassword = ""; agreed = false
             contribution = ""
             guard session.signedIn else { return }
             if let result = try? await session.request("/api/contribution"), !Task.isCancelled {
@@ -485,6 +513,7 @@ private struct CommunityAccountForm: View {
 }
 
 private struct AddCommunityAccount: View {
+    @State private var agreed = false
     @EnvironmentObject private var session: CommunitySession
     @Environment(\.dismiss) private var dismiss
     @State private var nickname = ""
@@ -499,6 +528,7 @@ private struct AddCommunityAccount: View {
                     TextField("昵称", text: $nickname).textContentType(.username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码", text: $password).textContentType(.password)
+                    CommunityConsent(agreed:$agreed)
                 } footer: {
                     Text("登录后将切换到新账号。两个账号的登录凭证只保存在本机钥匙串中，应用不保存密码。")
                 }
@@ -522,7 +552,7 @@ private struct AddCommunityAccount: View {
                         if busy { ProgressView() } else { Text("登录并切换").fontWeight(.semibold) }
                         Spacer()
                     }
-                }.disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }.disabled(!agreed || nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
             }
             .disabled(busy)
             .navigationTitle("添加第二个账号")
