@@ -6,6 +6,7 @@
 
 | 版本与构建 | SHA-256 |
 | --- | --- |
+| [3.2.0 (30)](Hawei-iOS-3.2.0-30-unsigned.ipa) | `ef670d34a034e2104ab42f784d2907c40e52de8c3bd60448f4ac94e7077df44e` |
 | [2.15.2 (29)](Hawei-iOS-2.15.2-29-unsigned.ipa) | `a1781e1eeb93b2bcba3ffd0fff684a83e14bc8e5d36b736f66d76d640c6f2ac3` |
 | [2.12.2 (28)](Hawei-iOS-2.12.2-28-unsigned.ipa) | `06be5ce935e720d60321e68e1b6d17ca9d8887037b5322d45a5dfa83f4cd2bce` |
 | [2.12.2 (27)](Hawei-iOS-2.12.2-27-unsigned.ipa) | `88a545bb3dcbe86fa6e324d5a739065cd4e9eebc14ad8223d48e85ee8c7e92cc` |
