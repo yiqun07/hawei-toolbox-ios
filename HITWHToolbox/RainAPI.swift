@@ -18,6 +18,48 @@ extension Dictionary where Key == String, Value == Any {
     }
 }
 
+enum CommunityHost {
+    static let root = URL(string: "https://jumaoqaq.cn/")!
+
+    static func api(_ path: String) -> URL? {
+        guard path.hasPrefix("/api/"), let url = URL(string: path, relativeTo: root)?.absoluteURL,
+              url.scheme == "https", url.host == root.host, url.user == nil, url.password == nil,
+              url.port == nil, url.fragment == nil, url.path.hasPrefix("/api/"),
+              let raw = path.split(separator: "?", maxSplits: 1).first?.removingPercentEncoding,
+              !raw.contains("\\"), !raw.split(separator: "/").contains("..") else { return nil }
+        return url
+    }
+
+    // Only carry over the path of an old photo. Never contact the previous origin.
+    static func photo(_ value: String) -> URL? {
+        guard !value.isEmpty, !value.hasPrefix("//"),
+              var parts = URLComponents(string: value),
+              parts.user == nil, parts.password == nil, parts.fragment == nil,
+              parts.port == nil || parts.port == 443 else { return nil }
+        if let host = parts.host {
+            guard parts.scheme == "https" else { return nil }
+            if host.lowercased() == "teacher-rating-api.pages.dev" {
+                guard parts.path.hasPrefix("/api/life/") else { return nil }
+                parts.host = root.host
+            } else if host.lowercased() != root.host { return nil }
+        } else if parts.scheme != nil { return nil }
+        guard !parts.path.contains("\\"), !parts.path.split(separator: "/").contains(".."),
+              let url = parts.url(relativeTo: root)?.absoluteURL,
+              url.host == root.host, url.scheme == "https" else { return nil }
+        return url
+    }
+
+    static func schoolEmail(_ value: String) -> String? {
+        let domain = "stu.hit.edu.cn"
+        let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 1 || (parts.count == 2 && parts[1] == domain),
+              let number = parts.first, number.utf8.count == 10,
+              number.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return [String(number), domain].joined(separator: "@")
+    }
+}
+
 struct RainCourse: Identifiable, Hashable {
     let id: String
     let sku: String

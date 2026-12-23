@@ -144,8 +144,7 @@ final class CommunitySession: ObservableObject {
                 || (method == "DELETE" && route.range(of: #"^/api/(teachers|courses)/[0-9]+$"#, options: .regularExpression) != nil)
             if blocked { throw AssessmentFailure.message("该操作仅限完整管理员。") }
         }
-        guard path.hasPrefix("/api/"), let url = URL(string: "https://teacher-rating-api.pages.dev" + path),
-              url.host == "teacher-rating-api.pages.dev" else { throw RainError.response }
+        guard let url = CommunityHost.api(path) else { throw RainError.response }
         let ratingWrite = method == "POST" && ["/api/reviews", "/api/course-reviews"].contains(path)
         let ratingKey = ratingWrite ? storageAccount + path : nil
         if let ratingKey, !pendingRatings.insert(ratingKey).inserted {
@@ -161,7 +160,10 @@ final class CommunitySession: ObservableObject {
             guard path == "/api/me", method == "GET", body == nil, upload == nil, let other else { throw RainError.response }
             credential = other.token
         } else {
-            credential = ["/api/auth/login", "/api/auth/register"].contains(path) ? "" : token
+            let publicAuth = ["/api/auth/login", "/api/auth/register", "/api/auth/login-code",
+                              "/api/auth/reset-password", "/api/auth/check-nickname", "/api/auth/send-code"]
+            let binding = path == "/api/auth/send-code" && signedIn && body?["purpose"] == nil
+            credential = publicAuth.contains(path) && !binding ? "" : token
         }
         if !credential.isEmpty { req.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization") }
         if let upload {
@@ -216,7 +218,7 @@ final class CommunitySession: ObservableObject {
     func feedbackImage(key: String, source: PhotoSource = .feedback) async throws -> Data {
         guard signedIn, source != .feedback || canManage, !key.isEmpty, !key.contains(".."),
               let encoded = key.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-              let url = URL(string: "https://teacher-rating-api.pages.dev/api/" + source.rawValue + "/" + encoded) else { throw RainError.response }
+              let url = CommunityHost.api("/api/" + source.rawValue + "/" + encoded) else { throw RainError.response }
         let startingGeneration = generation
         let credential = token
         var request = URLRequest(url: url, timeoutInterval: 20)
@@ -245,15 +247,22 @@ final class CommunitySession: ObservableObject {
         restoreBadges()
     }
 
-    func addAccount(nickname: String, password: String) async throws {
+    func addAccount(nickname: String, password: String, code: String? = nil) async throws {
         guard signedIn, other == nil else { throw AssessmentFailure.message("最多保存两个账号，请先移除备用账号。") }
         let current = try Login(token, user)
         let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let duplicate = AssessmentFailure.message("这是当前账号，请用另一个社区账号登录。")
-        guard !name.isEmpty, !password.isEmpty else { throw AssessmentFailure.message("请输入昵称和密码。") }
+        guard !name.isEmpty, code != nil || !password.isEmpty else { throw AssessmentFailure.message("请输入昵称和密码。") }
         guard name != current.nickname else { throw duplicate }
         let start = generation
-        let reply = try await request("/api/auth/login", "POST", ["nickname": name, "password": password])
+        let reply: RainJSON
+        if let code {
+            guard let email = CommunityHost.schoolEmail(name), code.utf8.count == 6,
+                  code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw RainError.response }
+            reply = try await request("/api/auth/login-code", "POST", ["email": email, "code": code])
+        } else {
+            reply = try await request("/api/auth/login", "POST", ["nickname": name, "password": password])
+        }
         guard generation == start else { throw CancellationError() }
         let profile = reply.object("user")
         let next = try Login(reply.text("token"), profile)
@@ -313,7 +322,6 @@ private struct CommunityAccountForm: View {
     @EnvironmentObject private var features: FeatureSettings
     @EnvironmentObject private var session: CommunitySession
     @State private var agreed = false
-    @State private var register = false
     @State private var nickname = ""
     @State private var password = ""
     @State private var newPassword = ""
@@ -359,6 +367,14 @@ private struct CommunityAccountForm: View {
                     NavigationLink("我的评价") { CommunityPersonalList().id(session.storageAccount) }
                 }
                 Section("个人资料") {
+                    if session.user.flag("email_bound") || !session.user.text("email").isEmpty {
+                        LabeledContent("校园邮箱", value: session.user.text("email").isEmpty ? "已绑定" : session.user.text("email"))
+                    } else {
+                        NavigationLink("绑定校园邮箱") { CampusEmailPage(mode: .bind).id(session.storageAccount) }
+                        if let deadline = session.user.timestamp("email_bind_deadline") {
+                            Text("请在 \(deadline.formatted(date: .abbreviated, time: .omitted)) 前完成绑定，以免影响社区互动。").font(.footnote)
+                        }
+                    }
                     PhotosPicker("更换头像", selection: $avatarPhoto, matching: .images)
                     Button("修改昵称") { editor = .profile }
                     DisclosureGroup("修改密码") {
@@ -377,6 +393,7 @@ private struct CommunityAccountForm: View {
                 }
                 Section {
                     Button("意见反馈") { editor = .feedback }
+                    NavigationLink("反馈进度") { MyFeedback().id(session.storageAccount) }
                     if !features.disabled.contains(.wish) { Button("许愿盒") { editor = .suggestion } }
                     if session.canManage { Button("社区管理后台") { admin = true }.badge(session.pendingFeedback + session.pendingReports) }
                 }
@@ -392,22 +409,21 @@ private struct CommunityAccountForm: View {
                 }
             } else {
                 Section("社区账号") {
-                    Picker("账号操作", selection: $register) {
-                        Text("登录").tag(false)
-                        Text("注册").tag(true)
-                    }.pickerStyle(.segmented)
-                    TextField("昵称", text: $nickname).textContentType(.username).textInputAutocapitalization(.never)
-                    SecureField("密码", text: $password).textContentType(register ? .newPassword : .password)
+                    TextField("昵称或校园邮箱", text: $nickname).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("密码", text: $password).textContentType(.password)
                     CommunityConsent(agreed:$agreed)
-                    Button(register ? "注册账号" : "登录") {
+                    Button("登录") {
                         run {
-                            let reply = try await session.request(register ? "/api/auth/register" : "/api/auth/login", "POST",
+                            let reply = try await session.request("/api/auth/login", "POST",
                                 ["nickname": nickname.trimmingCharacters(in: .whitespacesAndNewlines), "password": password])
                             guard !reply.text("token").isEmpty else { throw RainError.response }
                             try session.install(reply.text("token"), user: reply.object("user"))
                             password = ""
                         }
-                    }.disabled(!agreed || nickname.isEmpty || password.isEmpty || (register && password.count < 8))
+                    }.disabled(!agreed || nickname.isEmpty || password.isEmpty)
+                    NavigationLink("校园邮箱验证码登录") { CampusEmailPage(mode: .login) }
+                    NavigationLink("注册社区账号") { CampusEmailPage(mode: .register) }
+                    NavigationLink("忘记密码") { CampusEmailPage(mode: .reset) }
                 }
             }
             if busy { ProgressView() }
@@ -525,13 +541,14 @@ private struct AddCommunityAccount: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("昵称", text: $nickname).textContentType(.username)
+                    TextField("昵称或校园邮箱", text: $nickname).textContentType(.username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("密码", text: $password).textContentType(.password)
                     CommunityConsent(agreed:$agreed)
                 } footer: {
                     Text("登录后将切换到新账号。两个账号的登录凭证只保存在本机钥匙串中，应用不保存密码。")
                 }
+                NavigationLink("校园邮箱验证码登录") { CampusEmailPage(mode: .second, completed: { dismiss() }) }
                 if let failure { Text(failure).foregroundStyle(.red) }
                 Button {
                     guard !busy else { return }
@@ -570,7 +587,7 @@ struct CommunityAvatar: View {
     private var url: URL? {
         let idText = row.text("user_id").isEmpty ? row.text("id") : row.text("user_id")
         guard let id = Int64(idText), id > 0, let version = Int64(row.text("avatar_ver")), version > 0 else { return nil }
-        return URL(string: "https://teacher-rating-api.pages.dev/api/avatar/\(id)?v=\(version)")
+        return CommunityHost.api("/api/avatar/\(id)?v=\(version)")
     }
     var body: some View {
         AsyncImage(url: url) { phase in
@@ -672,16 +689,39 @@ struct ReviewKind {
     var reviews: String { teacher ? "/api/reviews" : "/api/course-reviews" }
     var replies: String { teacher ? "/api/replies" : "/api/course-replies" }
     var path: String { "/api/" + list }
+    var axes: [String] { teacher ? ["teach","duty","grade"] : ["quality","exam","grade"] }
+    var labels: [String] { teacher ? ["讲课质量","认真负责","给分厚道"] : ["课程质量","考核合理度","给分厚道"] }
+    func values(_ row: RainJSON) -> [Int] {
+        let fallback = Self.rounded(row)
+        return axes.map { key in
+            guard let n = Int(row.object("dims").text(key)), (1...5).contains(n) else { return fallback }
+            return n
+        }
+    }
+    static func rounded(_ row: RainJSON) -> Int {
+        guard let v = Double(row.text("rating")), (1...5).contains(v) else { return 0 }
+        return Int(v.rounded())
+    }
+    static func sticker(_ row: RainJSON) -> Int? {
+        let item = row.object("sticker")
+        guard item.isEmpty || item.text("status") == "approved" else { return nil }
+        return Int(item.text("id")) ?? Int(row.text("sticker_id"))
+    }
 }
 
 extension CommunitySession {
     // POST updates only the signed-in user's review. Moderation uses separate DELETE routes.
-    func saveOwnReview(kind: ReviewKind, target: Int64, stars: Int, text: String) async throws {
+    func saveOwnReview(kind: ReviewKind, target: Int64, stars: Int, text: String,
+                       scores: [Int]? = nil, sticker: Int? = nil, clearSticker: Bool = false) async throws {
         guard signedIn else { throw AssessmentFailure.message("请先登录社区账号。") }
         guard target > 0, (1...5).contains(stars) else { throw RainError.response }
-        _ = try await request(kind.reviews, "POST", [
-            kind.single + "_id": target, "rating": stars, "body": text
-        ])
+        let values = scores ?? Array(repeating: stars, count: 3)
+        guard values.count == 3, values.allSatisfy({ (1...5).contains($0) }) else { throw RainError.response }
+        let average = (Double(values.reduce(0,+)) * 10 / 3).rounded() / 10
+        var body: RainJSON = [kind.single + "_id": target, "rating": average, "body": text, "scores": values]
+        if let sticker, sticker > 0 { body["sticker_id"] = sticker }
+        else if clearSticker { body["sticker_id"] = NSNull() }
+        _ = try await request(kind.reviews, "POST", body)
     }
 }
 
@@ -798,7 +838,7 @@ struct NativeReviews: View {
             Button("好", role: .cancel) { ratingNotice = nil }
         } message: { Text(ratingNotice ?? "") }
         .sheet(isPresented: $importing) {
-            ReviewComposer(initial: ReviewDraft(mode: .courseImport, target: "")) { _, names in
+            ReviewComposer(initial: ReviewDraft(mode: .courseImport, target: "")) { _, names, _, _ in
                 _ = try await session.request("/api/courses/import", "POST", ["text": names])
                 await load()
             }
@@ -867,7 +907,8 @@ struct NativeReviews: View {
             guard session.signedIn, session.storageAccount == account, revision == ratingRevision, saving == nil else { return }
             let key = kind.teacher ? "reviews" : "course_reviews"
             personal = Dictionary((profile.rows(key)).compactMap { row -> (String, Int)? in
-                guard let rating = Int(row.text("rating")) else { return nil }
+                let rating = ReviewKind.rounded(row)
+                guard rating > 0 else { return nil }
                 return (row.text(kind.single + "_id"), rating)
             }, uniquingKeysWith: { _, latest in latest })
         } catch { if !Task.isCancelled { self.error = error.toolboxMessage } }
@@ -884,8 +925,8 @@ struct NativeReviews: View {
             let own = try personalReview(kind: kind, target: item.id, profile: profile)
             guard session.signedIn, session.storageAccount == account else { return }
             guard let target = Int64(item.id), (1...5).contains(stars) else { throw RainError.response }
-            if Int(own.text("rating")) == stars { personal[item.id] = stars; return }
-            try await session.saveOwnReview(kind: kind, target: target, stars: stars, text: own.text("body"))
+            if Double(own.text("rating")) == Double(stars) { personal[item.id] = stars; return }
+            try await session.saveOwnReview(kind: kind, target: target, stars: stars, text: own.text("body"), sticker: ReviewKind.sticker(own))
             guard session.signedIn, session.storageAccount == account else { return }
             personal[item.id] = stars
             await load()
@@ -966,6 +1007,9 @@ private struct ReviewDraft: Identifiable {
     let target: String
     var rating = 0
     var text = ""
+    var kind = ReviewKind(teacher: true)
+    var scores = [0,0,0]
+    var sticker: Int? = nil
 }
 
 private struct NativeReviewDetail: View {
@@ -1029,7 +1073,8 @@ private struct NativeReviewDetail: View {
                     if session.signedIn {
                         Button {
                             let own = ownReview
-                            draft = ReviewDraft(mode: .review, target: item.id, rating: Int(own.text("rating")) ?? 0, text: own.text("body"))
+                            draft = ReviewDraft(mode: .review, target: item.id, rating: ReviewKind.rounded(own),
+                                                text: own.text("body"), kind: kind, scores: kind.values(own), sticker: ReviewKind.sticker(own))
                         } label: { Label(ownReview.isEmpty ? "添加评价" : "修改评分与评价", systemImage: "square.and.pencil") }
                         .disabled(!ownLoaded || busy)
                     } else { CommunityAccountLink(title: "登录后写评价") }
@@ -1084,11 +1129,12 @@ private struct NativeReviewDetail: View {
             }
         }
         .sheet(item: $draft) { initial in
-            ReviewComposer(initial: initial) { rating, text in
+            ReviewComposer(initial: initial) { rating, text, scores, sticker in
                 guard let target = Int64(initial.target) else { throw RainError.response }
                 switch initial.mode {
                 case .review:
-                    try await session.saveOwnReview(kind: kind, target: target, stars: rating, text: text)
+                    try await session.saveOwnReview(kind: kind, target: target, stars: rating, text: text,
+                                                    scores: scores, sticker: sticker, clearSticker: initial.sticker != nil && sticker == nil)
                 case .reply:
                     _ = try await session.request(kind.replies, "POST", ["review_id": target, "body": text])
                 case .courseImport:
@@ -1121,11 +1167,14 @@ private struct NativeReviewDetail: View {
                 TitleChip(row: CommunityTitle.chip(review.data))
                 Text(review.data.text("nickname")).font(.headline)
                 Spacer()
-                if let rating = Int(review.data.text("rating")), (1...5).contains(rating) {
-                    Label("\(rating)", systemImage: "star.fill").foregroundStyle(.orange)
+                if let rating = Double(review.data.text("rating")), (1...5).contains(rating) {
+                    Label(rating.formatted(.number.precision(.fractionLength(0...1))), systemImage: "star.fill").foregroundStyle(.orange)
                 }
             }
             if !review.data.text("body").isEmpty { Text(review.data.text("body")).textSelection(.enabled) }
+            if let id = ReviewKind.sticker(review.data) {
+                PublishedSticker(id: id, version: Int(review.data.object("sticker").text("ver")) ?? 0)
+            }
             ForEach(review.data.rows("replies").map(RatedRow.init)) { reply in
                 HStack {
                     CommunityAvatar(row: reply.data, size: 22)
@@ -1182,17 +1231,23 @@ private struct NativeReviewDetail: View {
 
 private struct ReviewComposer: View {
     let initial: ReviewDraft
-    let submit: (Int, String) async throws -> Void
+    let submit: (Int, String, [Int]?, Int?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var rating: Int
+    @State private var detailed: Bool
+    @State private var scores: [Int]
+    @State private var sticker: Int?
     @State private var text: String
     @State private var busy = false
     @State private var error: String?
 
-    init(initial: ReviewDraft, submit: @escaping (Int, String) async throws -> Void) {
+    init(initial: ReviewDraft, submit: @escaping (Int, String, [Int]?, Int?) async throws -> Void) {
         self.initial = initial
         self.submit = submit
         _rating = State(initialValue: initial.rating)
+        _detailed = State(initialValue: Set(initial.scores).count > 1)
+        _scores = State(initialValue: initial.scores)
+        _sticker = State(initialValue: initial.sticker)
         _text = State(initialValue: initial.text)
     }
     var body: some View {
@@ -1200,14 +1255,30 @@ private struct ReviewComposer: View {
             Form {
                 if initial.mode == .review {
                     Section("评分") {
-                        HStack {
-                            ForEach(1...5, id: \.self) { star in
-                                Button { rating = star } label: {
-                                    Image(systemName: star <= rating ? "star.fill" : "star").font(.title2)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                }.accessibilityLabel("\(star) 星")
+                        Picker("方式", selection: $detailed) {
+                            Text("快速").tag(false)
+                            Text("分项").tag(true)
+                        }.pickerStyle(.segmented)
+                        if detailed {
+                            ForEach(0..<3, id: \.self) { index in
+                                VStack(alignment: .leading) {
+                                    Text(initial.kind.labels[index]).font(.subheadline)
+                                    StarInput(value: $scores[index])
+                                }
                             }
-                        }.tint(.orange).buttonStyle(.borderless)
+                        } else {
+                            StarInput(value: $rating)
+                        }
+                        NavigationLink {
+                            StickerLibrary(selected: $sticker)
+                        } label: {
+                            HStack {
+                                Label("我的表情包", systemImage: "face.smiling")
+                                Spacer()
+                                if let sticker { StickerImage(id: sticker).frame(width: 48, height: 48) }
+                            }
+                        }
+                        if sticker != nil { Button("移除所选表情") { sticker = nil } }
                     }
                 }
                 Section(initial.mode == .review ? "评价内容（可选）" : initial.mode == .reply ? "回复内容" : initial.mode == .courseImport ? "课程名称（每行一门）" : "举报原因") {
@@ -1225,10 +1296,14 @@ private struct ReviewComposer: View {
                     error = nil
                     Task {
                         defer { busy = false }
-                        do { try await submit(rating, text.trimmingCharacters(in: .whitespacesAndNewlines)); dismiss() }
+                        do {
+                            let value = detailed ? Int((Double(scores.reduce(0,+)) / 3).rounded()) : rating
+                            try await submit(value, text.trimmingCharacters(in: .whitespacesAndNewlines), detailed ? scores : nil, sticker)
+                            dismiss()
+                        }
                         catch { self.error = error.toolboxMessage }
                     }
-                }.disabled(busy || (initial.mode == .review && text.count > 2000) || (initial.mode == .review ? rating == 0 : text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }.disabled(busy || (initial.mode == .review && text.count > 2000) || (initial.mode == .review ? (detailed ? scores.contains(0) : rating == 0) : text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
         }
         .interactiveDismissDisabled(busy)

@@ -290,3 +290,232 @@ private struct IdeaVoters: View {
         }
     }
 }
+
+struct ClubHub: View {
+    @EnvironmentObject private var session: CommunitySession
+    @State private var clubs: [LifeRecord] = []
+    @State private var feed: [LifeRecord] = []
+    @State private var followed = Set<Int>()
+    @State private var club = 0
+    @State private var section = "posts"
+    @State private var search = ""
+    @State private var failure = ""
+    @State private var busy = false
+    @State private var more = false
+    @State private var revision = UUID()
+    @State private var canPublish = false
+    @State private var posting = false
+    @State private var following = false
+    private var query: String {
+        LifeAPI.path("/api/club/" + section, [
+            "keyword":search.trimmingCharacters(in:.whitespacesAndNewlines),
+            "club_id":club > 0 ? String(club) : "", "filter":club == -1 ? "follow" : "", "limit":"20"
+        ])
+    }
+    var body: some View {
+        List {
+            Section {
+                Picker("内容",selection:$section) {
+                    Text("帖子").tag("posts")
+                    Text("资料").tag("materials")
+                }.pickerStyle(.segmented)
+                Picker("社团",selection:$club) {
+                    Text("全部社团").tag(0)
+                    if session.signedIn { Text("已关注").tag(-1) }
+                    ForEach(clubs) { item in Text(item.fields.text("name")).tag(item.id) }
+                }
+                if let chosen = clubs.first(where: { $0.id == club }) {
+                    if !chosen.fields.text("intro").isEmpty {
+                        Text(chosen.fields.text("intro")).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if session.signedIn {
+                        Button(followed.contains(club) ? "取消关注" : "关注社团") {
+                            let id = chosen.id
+                            let remove = followed.contains(id)
+                            following = true
+                            Task {
+                                defer { following = false }
+                                do {
+                                    _ = try await session.request("/api/club/follows", remove ? "DELETE" : "POST", ["club_id":id])
+                                    if remove { followed.remove(id) } else { followed.insert(id) }
+                                } catch { failure = error.toolboxMessage }
+                            }
+                        }.disabled(following)
+                    }
+                }
+            }
+            if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
+            ForEach(feed) { item in
+                NavigationLink { ClubDetail(item:item,section:section) } label: {
+                    VStack(alignment:.leading,spacing:6) {
+                        HStack {
+                            Text(item.fields.text("club_name")).foregroundStyle(.tint)
+                            Spacer()
+                            Text(item.fields.text(section == "posts" ? "type" : "category")).foregroundStyle(.secondary)
+                        }.font(.caption)
+                        Text(item.fields.text("title")).font(.headline)
+                        Text(item.fields.text(section == "posts" ? "body" : "summary"))
+                            .foregroundStyle(.secondary).lineLimit(3).font(.subheadline)
+                        if let date = item.fields.timestamp("created_at") {
+                            Text(date,style:.date).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical,4)
+                }
+            }
+            if busy { ProgressView() }
+            else if more { Button("加载更多") { Task { await load(next:true) } } }
+            else if feed.isEmpty && failure.isEmpty { Text("暂无相关内容").foregroundStyle(.secondary) }
+            Section {
+                NavigationLink("社团网页版") {
+                    CampusBrowser(title:"社团与竞赛",url:CommunityHost.root.appending(path:"club.html"))
+                }
+            } footer: {
+                Text("网页与 App 分开登录。社团管理员可在网页版管理资料和图片。")
+            }
+        }
+        .navigationTitle("社团与竞赛").searchable(text:$search,prompt:"搜索标题和内容")
+        .toolbar {
+            if canPublish {
+                Button("发帖",systemImage:"square.and.pencil") { posting = true }
+                    .sheet(isPresented:$posting) { ClubPostEditor { Task { await load() } } }
+            }
+        }
+        .task {
+            do {
+                let result = try await session.request("/api/clubs")
+                clubs = result.rows("clubs").compactMap(LifeRecord.init)
+                followed = Set(result["followed_club_ids"] as? [Int] ?? [])
+                if session.signedIn {
+                    let account = try await session.request("/api/club/me")
+                    canPublish = account.flag("club_admin") || !account.object("club_admin").isEmpty
+                    if let ids = account["followed_club_ids"] as? [Int] { followed = Set(ids) }
+                }
+            } catch { if !Task.isCancelled { failure = error.toolboxMessage } }
+        }
+        .task(id:query) {
+            if !search.isEmpty { do { try await Task.sleep(for:.milliseconds(450)) } catch { return } }
+            await load()
+        }
+        .refreshable { await load() }
+    }
+
+    private func load(next: Bool = false) async {
+        if next && busy { return }
+        let nonce = UUID(), path = query
+        revision = nonce
+        busy = true; failure = ""
+        if !next { feed = []; more = false }
+        defer { if revision == nonce { busy = false } }
+        do {
+            let result = try await session.request(path + "&offset=\(feed.count)")
+            guard revision == nonce, query == path else { return }
+            let batch = result.rows(section).compactMap(LifeRecord.init)
+            var known = Set(feed.map(\.id))
+            let fresh = batch.filter { known.insert($0.id).inserted }
+            feed += fresh
+            more = result.flag("has_more") && !fresh.isEmpty
+        } catch { if revision == nonce && !Task.isCancelled { failure = error.toolboxMessage } }
+    }
+}
+
+private struct ClubDetail: View {
+    let item: LifeRecord
+    let section: String
+    @EnvironmentObject private var session: CommunitySession
+    @State private var detail: RainJSON = [:]
+    @State private var busy = false
+    @State private var failure = ""
+    private var row: RainJSON { detail.isEmpty ? item.fields : detail }
+    private var kind: String { section == "posts" ? "post" : "material" }
+    private func link(_ value: String) -> URL? {
+        if let local = CommunityHost.photo(value) { return local }
+        guard let url = URL(string:value), url.scheme == "https", url.host != nil,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+    var body: some View {
+        List {
+            Section(row.text("club_name")) {
+                Text(row.text("title")).font(.title2.bold())
+                if !row.text("location").isEmpty { Label(row.text("location"),systemImage:"mappin") }
+                if let start = row.timestamp("start_at") { Text(start,format:.dateTime.month().day().hour().minute()) }
+                if !row.text("summary").isEmpty { Text(row.text("summary")).foregroundStyle(.secondary) }
+                Text(row.text("body")).textSelection(.enabled)
+                ForEach(row.rows("images").indices,id:\.self) { i in
+                    if let url = CommunityHost.photo(row.rows("images")[i].text("url")) {
+                        AsyncImage(url:url) { image in image.resizable().scaledToFit() } placeholder: { Image(systemName:"photo") }
+                    }
+                }
+                if let url = link(row.text("link_url")) { Link("相关链接",destination:url) }
+            }
+            ForEach(row.rows("files").indices,id:\.self) { i in
+                let file = row.rows("files")[i]
+                if let url = link(file.text(file.text("kind") == "link" ? "url" : "download_url")) {
+                    Link(file.text("name").isEmpty ? "打开附件" : file.text("name"), destination:url)
+                }
+            }
+            if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
+            if session.signedIn {
+                let saved = row.flag("favorited")
+                Button(saved ? "取消收藏" : "收藏",systemImage:saved ? "star.fill" : "star") {
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            _ = try await session.request("/api/club/favorites",saved ? "DELETE" : "POST",
+                                                          ["target_type":kind,"target_id":item.id])
+                            detail["favorited"] = !saved
+                        } catch { failure = error.toolboxMessage }
+                    }
+                }.disabled(busy || detail.isEmpty)
+            } else { CommunityAccountLink(title:"登录后收藏") }
+        }
+        .navigationTitle(section == "posts" ? "帖子详情" : "资料详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            do { detail = try await session.request("/api/club/\(section)/\(item.id)").object(kind) }
+            catch { failure = error.toolboxMessage }
+        }
+    }
+}
+
+private struct ClubPostEditor: View {
+    let completed: () -> Void
+    @EnvironmentObject private var session: CommunitySession
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var content = ""
+    @State private var kind = "通知"
+    @State private var busy = false
+    @State private var errorText = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("类型",selection:$kind) {
+                    ForEach(["通知","讲座","活动","招新","竞赛提醒"],id:\.self) { Text($0) }
+                }
+                TextField("标题",text:$name)
+                TextField("正文",text:$content,axis:.vertical).lineLimit(5...18)
+                if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
+            }
+            .toolbar {
+                Button("取消") { dismiss() }
+                Button("发布") {
+                    guard !busy else { return }
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do {
+                            _ = try await session.request("/api/club/posts","POST",
+                                ["title":name,"body":content,"type":kind,"image_ids":[Int](),"is_pinned":false])
+                            completed()
+                            dismiss()
+                        } catch { errorText = error.toolboxMessage }
+                    }
+                }.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+            .disabled(busy)
+            .navigationTitle("发布社团帖子")
+        }.interactiveDismissDisabled(busy)
+    }
+}

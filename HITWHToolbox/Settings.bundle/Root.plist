@@ -82,6 +82,26 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
+			<string>社团与竞赛</string>
+			<key>Key</key>
+			<string>feature.clubs</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>马原刷题</string>
+			<key>Key</key>
+			<string>feature.mayuan</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
 			<string>长江雨课堂</string>
 			<key>Key</key>
 			<string>feature.rainClassroom</string>

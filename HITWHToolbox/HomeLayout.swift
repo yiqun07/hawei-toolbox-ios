@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import UniformTypeIdentifiers
 
 enum HomeLayout {
     static let standard = "labs,rainClassroom,files,teachers,wish,video"
@@ -134,6 +135,7 @@ private struct BehaviorEntry: Codable, Identifiable {
     var id = UUID()
     let title: String
     var note: String?
+    var category: String?
     let points: Decimal
     let date: Date
 }
@@ -161,14 +163,14 @@ private struct BehaviorLedger {
         return value
     }
 
-    mutating func add(title: String, note: String, points: Decimal) throws {
+    mutating func add(title: String, note: String, points: Decimal, category: String = "其他") throws {
         var sum = total, amount = points, result = Decimal.zero
         guard !points.isNaN, points > 0, NSDecimalAdd(&result, &sum, &amount, .plain) == .noError else {
             throw Failure.invalid
         }
         let row = BehaviorEntry(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                 note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-                                points: points, date: .now)
+                                category: category, points: points, date: .now)
         entries.insert(row, at: 0)
     }
 
@@ -183,12 +185,37 @@ private struct BehaviorLedger {
     }
 }
 
+private struct BehaviorCSV: FileDocument {
+    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+    let bytes: Data
+    init(configuration: ReadConfiguration) throws { bytes = configuration.file.regularFileContents ?? Data() }
+    init(_ entries: [BehaviorEntry]) {
+        func cell(_ s: String) -> String {
+            let text = s.trimmingCharacters(in:.whitespacesAndNewlines)
+            let prefix = text.first.map { "=+-@".contains($0) } == true ? "'" : ""
+            return "\"" + prefix + text.replacingOccurrences(of:"\"",with:"\"\"") + "\""
+        }
+        let rows = entries.map { entry in
+            [entry.date.ISO8601Format(), cell(entry.category ?? "其他"), cell(entry.title),
+             NSDecimalNumber(decimal:entry.points).stringValue, cell(entry.note ?? "")].joined(separator:",")
+        }
+        bytes = Data(("\u{feff}日期,分类,项目,分值,备注\r\n" + rows.joined(separator:"\r\n")).utf8)
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents:bytes)
+    }
+}
+
 struct BehaviorRecords: View {
     @AppStorage("behavior.entries") private var data = Data()
     @State private var title = ""
     @State private var points = ""
     @State private var note = ""
     @State private var confirmingClear = false
+    @State private var exporting = false
+    @State private var exportFile: BehaviorCSV?
+    @State private var category = "其他"
+    private let categories = ["学习", "志愿实践", "文体活动", "学生工作", "其他"]
     @State private var previous: (before: Data, after: Data)?
     @State private var error: String?
     @FocusState private var focused: Field?
@@ -217,8 +244,11 @@ struct BehaviorRecords: View {
                     Label("打开学校查分网站", systemImage: "globe")
                 }
                 .accessibilityIdentifier("behavior.school")
+                NavigationLink("网页版手记与云同步") {
+                    CampusBrowser(title:"云端行为分", url: URL(string:"#/behavior",relativeTo:CommunityHost.root)!.absoluteURL)
+                }
             } footer: {
-                Text("请连接校园网后查询。学校记录可能延迟更新，以下手记仅保存在本机。")
+                Text("请连接校园网后查询。学校记录可能延迟更新。网页版单独登录和同步，以下本机手记不会自动上传。")
             }
 
             if let ledger = try? BehaviorLedger(data) {
@@ -226,6 +256,21 @@ struct BehaviorRecords: View {
                     LabeledContent("本机合计", value: "\(NSDecimalNumber(decimal: ledger.total).stringValue) 分")
                         .font(.headline).monospacedDigit()
                         .accessibilityIdentifier("behavior.total")
+                    let month = ledger.entries.filter { Calendar.current.isDate($0.date,equalTo:.now,toGranularity:.month) }
+                    LabeledContent("本月",value:NSDecimalNumber(decimal:month.reduce(Decimal.zero) { $0 + $1.points }).stringValue + " 分")
+                    if !ledger.entries.isEmpty {
+                        DisclosureGroup("分类统计") {
+                            ForEach(categories,id:\.self) { cat in
+                                let group = ledger.entries.filter { ($0.category ?? "其他") == cat }
+                                if !group.isEmpty {
+                                    LabeledContent(cat,value:NSDecimalNumber(decimal:group.reduce(Decimal.zero) { $0 + $1.points }).stringValue + " 分")
+                                }
+                            }
+                        }
+                    }
+                    Picker("分类", selection:$category) {
+                        ForEach(categories,id:\.self) { Text($0) }
+                    }
                     TextField("分值（必填）", text: $points).keyboardType(.decimalPad).focused($focused, equals: .points)
                         .accessibilityIdentifier("behavior.points")
                     if !points.isEmpty && score == nil {
@@ -235,7 +280,7 @@ struct BehaviorRecords: View {
                     TextField("备注（选填）", text: $note, axis: .vertical).focused($focused, equals: .note)
                     Button("添加记录", systemImage: "plus.circle.fill") {
                         guard let score else { return }
-                        update { try $0.add(title: title, note: note, points: score) }
+                        update { try $0.add(title: title, note: note, points: score, category: category) }
                         guard error == nil else { return }
                         focused = nil
                         title = ""; points = ""; note = ""
@@ -263,7 +308,7 @@ struct BehaviorRecords: View {
                             LabeledContent(row.title.isEmpty ? "加分记录" : row.title,
                                            value: "+\(NSDecimalNumber(decimal: row.points).stringValue) 分")
                             if let note = row.note, !note.isEmpty { Text(note).font(.subheadline) }
-                            Text(row.date.formatted(date: .abbreviated, time: .shortened))
+                            Text((row.category ?? "其他") + " · " + row.date.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         .swipeActions {
@@ -273,6 +318,10 @@ struct BehaviorRecords: View {
                         }
                     }
                     if !ledger.entries.isEmpty {
+                        Button("导出 CSV",systemImage:"square.and.arrow.up") {
+                            exportFile = BehaviorCSV(ledger.entries)
+                            exporting = true
+                        }
                         Button("清空本机记录", role: .destructive) { confirmingClear = true }
                     }
                 }
@@ -282,6 +331,10 @@ struct BehaviorRecords: View {
             if let error { Text(error).foregroundStyle(.red) }
         }
         .navigationTitle("日常行为分")
+        .fileExporter(isPresented:$exporting, document:exportFile, contentType:.commaSeparatedText, defaultFilename:"日常行为分") { result in
+            if case .failure = result { error = "无法导出文件，请重试。" }
+            exportFile = nil
+        }
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {

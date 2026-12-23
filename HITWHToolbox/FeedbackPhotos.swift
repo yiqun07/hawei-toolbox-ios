@@ -168,3 +168,182 @@ struct ReplyImages: View {
         }
     }
 }
+
+struct StarInput: View {
+    @Binding var value: Int
+    var body: some View {
+        HStack {
+            ForEach(1...5, id: \.self) { star in
+                Button { value = star } label: {
+                    Image(systemName: star <= value ? "star.fill" : "star").font(.title2)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.accessibilityLabel("\(star) 星")
+            }
+        }.tint(.orange).buttonStyle(.borderless)
+    }
+}
+
+private struct StickerPreview: UIViewRepresentable {
+    let image: UIImage
+    func makeUIView(context: Context) -> UIImageView {
+        let view = UIImageView()
+        view.contentMode = .scaleAspectFit
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return view
+    }
+    func updateUIView(_ view: UIImageView, context: Context) {
+        if view.image !== image { view.image = image }
+    }
+}
+
+struct StickerImage: View {
+    let id: Int
+    var version = 0
+    @State private var image: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        Group {
+            if let image { StickerPreview(image: image) }
+            else { Image(systemName: "face.smiling").foregroundStyle(.secondary) }
+        }.accessibilityLabel("评价表情")
+        .task(id: "\(id)-\(version)-\(still)") {
+            image = nil
+            guard id > 0, let url = CommunityHost.api("/api/stickers/\(id)/image?v=\(version)"),
+                  let (data,response) = try? await URLSession.shared.data(from: url),
+                  response.url?.host == url.host, response.url?.scheme == "https",
+                  (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else { return }
+            let count = CGImageSourceGetCount(source)
+            var frames: [UIImage] = []
+            var duration = 0.0
+            for i in 0..<(still || count > 80 ? 1 : count) {
+                guard !Task.isCancelled, let frame = CGImageSourceCreateThumbnailAtIndex(source, i, [
+                    kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceThumbnailMaxPixelSize:160
+                ] as CFDictionary) else { return }
+                frames.append(UIImage(cgImage:frame))
+                let meta = CGImageSourceCopyPropertiesAtIndex(source,i,nil) as? [CFString:Any]
+                let gif = meta?[kCGImagePropertyGIFDictionary] as? [CFString:Any]
+                duration += max(0.03, gif?[kCGImagePropertyGIFDelayTime] as? Double ?? 0.1)
+                await Task.yield()
+            }
+            image = frames.count > 1 ? UIImage.animatedImage(with:frames,duration:duration) : frames.first
+        }
+    }
+}
+
+struct PublishedSticker: View {
+    let id: Int
+    let version: Int
+    @EnvironmentObject private var session: CommunitySession
+    @State private var status = ""
+    @State private var saving = false
+    var body: some View {
+        VStack(alignment: .leading) {
+            StickerImage(id: id,version: version).frame(width: 108,height: 108)
+            if session.signedIn {
+                Button("存入我的表情包") {
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do {
+                            _ = try await session.request("/api/stickers/\(id)/save","POST")
+                            status = "已保存"
+                        } catch { status = error.toolboxMessage }
+                    }
+                }.buttonStyle(.borderless).disabled(saving || status == "已保存")
+                if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            }
+        }.font(.footnote)
+    }
+}
+
+struct StickerLibrary: View {
+    @Binding var selected: Int?
+    @EnvironmentObject private var session: CommunitySession
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [LifeRecord] = []
+    @State private var status = ""
+    @State private var busy = false
+    @State private var picker: PhotosPickerItem?
+    @State private var pending: Int?
+
+    var body: some View {
+        List {
+            Section {
+                PhotosPicker("上传表情包", selection: $picker, matching: .images)
+                if busy { ProgressView() }
+                if !status.isEmpty { Text(status).font(.footnote) }
+            } footer: { Text("审核通过后即可用于评价。GIF 请控制在 1.4 MB 以内。") }
+            ForEach(rows) { row in
+                let item = row.fields
+                let state = item.text("status")
+                Button {
+                    selected = row.id
+                    dismiss()
+                } label: {
+                    HStack {
+                        StickerImage(id: row.id,version: Int(item.text("ver")) ?? 0).frame(width:80,height:80)
+                        Text(["approved":"使用","rejected":"未通过","removed":"已下架"][state] ?? "审核中")
+                        Spacer()
+                        if row.id == selected { Image(systemName:"checkmark") }
+                    }
+                }.disabled(state != "approved")
+                .swipeActions { Button("移除",role:.destructive) { pending = row.id } }
+            }
+        }
+        .disabled(busy)
+        .navigationTitle("我的表情包")
+        .task { await reload() }
+        .confirmationDialog("从表情库移除？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),presenting:pending) { id in
+            Button("移除",role:.destructive) {
+                Task {
+                    busy = true
+                    defer { busy = false }
+                    do {
+                        _ = try await session.request("/api/stickers/mine/\(id)","DELETE")
+                        if selected == id { selected = nil }
+                        rows.removeAll { $0.id == id }
+                    } catch { status = error.toolboxMessage }
+                }
+            }
+        }
+        .onChange(of:picker) { _, item in
+            guard let item else { return }
+            let account = session.generation
+            busy = true
+            Task {
+                defer { busy = false; picker = nil }
+                do {
+                    guard let bytes = try await item.loadTransferable(type:Data.self),
+                          let src = CGImageSourceCreateWithData(bytes as CFData,nil) else { throw RainError.response }
+                    let data: Data
+                    let mime: String
+                    if bytes.starts(with:Data("GIF8".utf8)) {
+                        guard bytes.count <= 1_450_000 else { throw AssessmentFailure.message("GIF 文件过大。") }
+                        data = bytes
+                        mime = "image/gif"
+                    } else {
+                        guard let frame = CGImageSourceCreateThumbnailAtIndex(src,0,[
+                            kCGImageSourceCreateThumbnailFromImageAlways:true,
+                            kCGImageSourceCreateThumbnailWithTransform:true,
+                            kCGImageSourceThumbnailMaxPixelSize:240
+                        ] as CFDictionary), let png = UIImage(cgImage:frame).pngData() else { throw RainError.response }
+                        data = png
+                        mime = "image/png"
+                    }
+                    guard account == session.generation else { return }
+                    _ = try await session.request("/api/stickers","POST",["mime":mime,"data":"data:\(mime);base64," + data.base64EncodedString()])
+                    await reload()
+                } catch { status = error.toolboxMessage }
+            }
+        }
+    }
+    private func reload() async {
+        do {
+            rows = try await session.request("/api/stickers/mine").rows("stickers").compactMap(LifeRecord.init)
+            status = rows.isEmpty ? "暂时没有表情包" : ""
+        } catch { status = error.toolboxMessage }
+    }
+}

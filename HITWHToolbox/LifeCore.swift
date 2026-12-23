@@ -54,11 +54,7 @@ enum LifeAPI {
     }
 
     static func photoURL(_ value: String) -> URL? {
-        guard !value.isEmpty, let host = URL(string: "https://teacher-rating-api.pages.dev/"),
-              let url = URL(string: value, relativeTo: host)?.absoluteURL, url.scheme == "https",
-              url.host == host.host, url.user == nil, url.password == nil,
-              url.port == nil || url.port == 443 else { return nil }
-        return url
+        CommunityHost.photo(value)
     }
 
     static func summary(_ row: RainJSON) -> String {

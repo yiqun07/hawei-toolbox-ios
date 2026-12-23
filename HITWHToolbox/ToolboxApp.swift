@@ -19,10 +19,12 @@ struct ToolboxApp: App {
 }
 
 enum Module: String, CaseIterable, Identifiable {
-    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, ideas, mailbox
+    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, ideas, mailbox, clubs, mayuan
     var id: Self { self }
     var card: (title: String, detail: String, icon: String, color: Color) {
         switch self {
+        case .clubs: ("社团与竞赛", "活动、招新与资料", "person.3.fill", .indigo)
+        case .mayuan: ("马原刷题", "练习与错题回顾", "checklist", .pink)
         case .life: ("生活点评", "校园与周边口碑", "mappin.and.ellipse", .orange)
         case .ideas: ("大家来投票", "投票决定下一个功能", "chart.bar.xaxis", .indigo)
         case .mailbox: ("校长信箱", "需连接校园网", "envelope.fill", .teal)
@@ -34,7 +36,7 @@ enum Module: String, CaseIterable, Identifiable {
         case .teachers: ("老师评价", "教师评分与讨论", "person.2.fill", .indigo)
         case .courses: ("课程评价", "课程与选课经验", "books.vertical.fill", .orange)
         case .rainClassroom: ("长江雨课堂", "课程 · 课中听课 · 作业提醒", "graduationcap.fill", .blue)
-        case .labs: ("大物实验", "15 项实验与数据处理", "atom", .purple)
+        case .labs: ("大物实验", "实验计算与在线方案对比", "atom", .purple)
         case .calculators: ("实验计算工具", "测量与误差计算", "function", .mint)
         case .cloud: ("实验云存档", "登录与同步实验记录", "icloud.fill", .cyan)
         case .community: ("社区账号", "账号、反馈与管理", "person.crop.circle.fill", .pink)
@@ -103,6 +105,8 @@ struct ToolboxHome: View {
     @AppStorage("home.compact") private var compact = false
     @AppStorage("home.voteButton") private var voteButton = true
     @State private var bulletin: ToolboxBulletin?
+    @State private var releaseTag: String?
+    @Environment(\.openURL) private var openURL
     @State private var rainTab = "课程"
     @AppStorage("titles.notice.293") private var titleSeen = false
     @AppStorage("cards.notice.293.23") private var newSeen = false
@@ -239,6 +243,19 @@ struct ToolboxHome: View {
         }
         .environmentObject(community)
         .task { try? await community.refresh() }
+        .task {
+            if let tag = await IOSRelease.check() { releaseTag = tag }
+        }
+        .alert("有新的 iOS 正式版", isPresented: Binding(get: {
+            releaseTag != nil && bulletin == nil && !announce && path.isEmpty && !managing
+        },set:{ if !$0 { releaseTag = nil } }),presenting:releaseTag) { tag in
+            Button("查看下载") {
+                openURL(URL(string:"https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/" + tag)!)
+            }
+            Button("稍后",role:.cancel) {}
+        } message: { tag in
+            Text("哈威工具箱 \(tag) 已发布。请在 GitHub 核对 SHA-256 后自行签名安装。")
+        }
         .task(id: scene == .active) {
             while scene == .active && !Task.isCancelled {
                 if let message = await ToolboxBulletin.latest(), !Task.isCancelled { bulletin = message }
@@ -285,6 +302,8 @@ struct ToolboxHome: View {
             Text("此功能已关闭")
         } else {
             switch module {
+            case .clubs: ClubHub().id(community.storageAccount)
+            case .mayuan: CampusBrowser(title: "马原刷题", url: CommunityHost.root.appending(path: "mayuan/"))
             case .life: LifeList()
             case .ideas: IdeaPage()
             case .mailbox: CampusBrowser(title: "校长信箱", url: URL(string: "https://box.hitwh.edu.cn/")!)
@@ -305,6 +324,13 @@ struct ToolboxHome: View {
                                labs: !features.disabled.contains(.labs), tools: !features.disabled.contains(.calculators))
                         .id(community.storageAccount + features.disabled.map(\.rawValue).sorted().joined())
                         .navigationTitle(module.card.title).navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if module == .labs {
+                                NavigationLink("在线版 · 28 项") {
+                                    CampusBrowser(title: "实验与方案对比", url: CommunityHost.root.appending(path: "lab.html"))
+                                }
+                            }
+                        }
                 }
             }
         }

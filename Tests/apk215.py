@@ -17,7 +17,17 @@ code += part("FeedbackPhotos","enum CommunityImages","struct ReplyImages")
 code += part("ToolboxGuide","struct ToolboxBulletin","    static func latest")
 code += part("ToolboxGuide","    static func payload","struct BulletinEditor")
 code += part("LiveLessons","struct LiveResponse","private struct LiveRoom")
+code += part("ToolboxGuide","enum IOSRelease", "    static func check() async") + "}\n"
 code += r'''
+var release: RainJSON = ["tag_name":"v3.10.0","draft":false,"prerelease":false,"assets":[["name":"example.ipa"]]]
+precondition(IOSRelease.newer(release,than:"3.2.0") == "v3.10.0")
+precondition(IOSRelease.newer(release,than:"3.10.0") == nil)
+release["prerelease"] = true
+precondition(IOSRelease.newer(release,than:"3.2.0") == nil)
+release["prerelease"] = false
+release["assets"] = [["name":"example.apk"]]
+precondition(IOSRelease.newer(release,than:"3.2.0") == nil)
+print("PASS stable iOS release selection and APK exclusion")
 let bulletin: RainJSON = ["enabled":true,"body":"内容","title":"通知","id":"one"]
 precondition(ToolboxBulletin(bulletin,seen:"")?.title == "通知")
 precondition(ToolboxBulletin(bulletin,seen:"one") == nil)
@@ -59,4 +69,3 @@ with tempfile.TemporaryDirectory() as temp:
     p = Path(temp)
     (p/"test.swift").write_text(code)
     subprocess.run(["swift","-module-cache-path",str(p/"cache"),str(p/"test.swift")],check=True)
-

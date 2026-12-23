@@ -66,11 +66,23 @@ final class Recorder {
                     let req = network.requests.last!
                     precondition(req.httpMethod == "POST" && req.url!.path == endpoint)
                     let body = try JSONSerialization.jsonObject(with: req.httpBody!) as! RainJSON
-                    precondition(Set(body.keys) == [field,"rating","body"])
-                    precondition(body.text(field) == "9" && body.text("body") == text && body.text("rating") == String(rating))
+                    precondition(Set(body.keys) == [field,"rating","body","scores"])
+                    precondition(body.text(field) == "9" && body.text("body") == text && Double(body.text("rating")) == Double(rating))
+                    precondition(body["scores"] as? [Int] == [rating,rating,rating])
                 }
             }
             try session.install("test-only",user:["id":31,"is_ops":1])
+            let dims: RainJSON = ["dims": Dictionary(uniqueKeysWithValues: zip(kind.axes,[3,4,4])),
+                                  "sticker": ["id":17,"status":"approved"]]
+            try await session.saveOwnReview(kind:kind,target:9,stars:4,text:"原文",scores:kind.values(dims),sticker:ReviewKind.sticker(dims))
+            let payload = try JSONSerialization.jsonObject(with:network.requests.last!.httpBody!) as! RainJSON
+            precondition(payload["scores"] as? [Int] == [3,4,4] && payload.text("rating") == "3.7" && payload.text("sticker_id") == "17")
+            try await session.saveOwnReview(kind:kind,target:9,stars:5,text:"",clearSticker:true)
+            let cleared = try JSONSerialization.jsonObject(with:network.requests.last!.httpBody!) as! RainJSON
+            precondition(cleared["sticker_id"] is NSNull)
+            let beforeInvalid = network.requests.count
+            try? await session.saveOwnReview(kind:kind,target:9,stars:5,text:"",scores:[1,6,0])
+            precondition(network.requests.count == beforeInvalid)
             network.status = 403
             do { try await session.saveOwnReview(kind: kind, target: 9, stars: 4, text: "模拟被拒绝")
                 fatalError("expected server error")

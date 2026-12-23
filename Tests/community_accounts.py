@@ -51,7 +51,13 @@ swift += r'''
         let data = try JSONSerialization.data(withJSONObject: reply)
         let header = request.value(forHTTPHeaderField: "Authorization") ?? ""
         headers.append(header)
+        precondition(request.url!.scheme == "https" && request.url!.host == "jumaoqaq.cn")
         let path = request.url!.path
+        if path == "/api/auth/login-code" {
+            precondition(header.isEmpty && request.httpMethod == "POST")
+            let body = try! JSONSerialization.jsonObject(with:request.httpBody!) as! RainJSON
+            precondition(body["password"] == nil && body.text("email").hasSuffix("@stu.hit.edu.cn"))
+        }
         if path == "/api/auth/login" { precondition(header.isEmpty && request.httpMethod == "POST") }
         if path == "/api/notifications" { await withCheckedContinuation { delayed = $0 } }
         return (data, HTTPURLResponse(url: request.url!, statusCode: current, httpVersion: nil, headerFields: nil)!)
@@ -64,6 +70,21 @@ swift += r'''
     }
 
     @MainActor static func main() async throws {
+        let student = String(repeating:"0", count:10)
+        precondition(CommunityHost.schoolEmail(student) == student + "@stu.hit.edu.cn")
+        precondition(CommunityHost.schoolEmail(student + "@example.org") == nil)
+        precondition(CommunityHost.schoolEmail(student + "0") == nil)
+        precondition(CommunityHost.api("/api/teachers?q=a%2Bb")?.query == "q=a%2Bb")
+        for invalid in ["//example.org/api/me","https://example.org/api/me","/api/../me","/api/%2E%2E/me","/api/a#fragment"] {
+            precondition(CommunityHost.api(invalid) == nil)
+        }
+        for invalid in ["//example.org/api/image","http://jumaoqaq.cn/img","https://jumaoqaq.cn.example.org/img",
+                        "https://user@jumaoqaq.cn/x","https://jumaoqaq.cn:444/x","https://teacher-rating-api.pages.dev/api/me"] {
+            precondition(CommunityHost.photo(invalid) == nil)
+        }
+        precondition(CommunityHost.photo("/api/life/a")?.host == "jumaoqaq.cn")
+        precondition(CommunityHost.photo("https://teacher-rating-api.pages.dev/api/life/a?v=1")?.absoluteString == "https://jumaoqaq.cn/api/life/a?v=1")
+        print("PASS server migration, query preservation, photo origin and email validation")
         let f = Fixture.shared
         f.items["session"] = Data("sample-a".utf8)
         let a: RainJSON = ["id":21, "nickname":"示例甲", "seq":3, "is_admin":1]
@@ -78,6 +99,12 @@ swift += r'''
         s.openVotes = 3
         print("PASS legacy migration, identity and per-account preferences")
 
+        f.status = 401
+        await rejected { try await s.addAccount(nickname:student,password:"",code:"000000") }
+        precondition(f.headers.last == "" && s.admin && s.otherProfile == nil)
+        f.status = 503
+        await rejected { try await s.refresh() }
+        precondition(s.signedIn && s.storageAccount == "21")
         f.status = 401
         await rejected { try await s.addAccount(nickname:"示例乙",password:"invalid") }
         precondition(f.headers.last == "" && s.admin && s.otherProfile == nil)

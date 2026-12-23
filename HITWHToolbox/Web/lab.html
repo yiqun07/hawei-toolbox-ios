@@ -1602,7 +1602,7 @@ function dwRestore(){
    同步范围：dwState 里每个实验/工具页的输入文档（kind='exp', key='exp.'+页面id）
    不同步 lastPage（设备本地偏好）。服务端：/api/data，逐条 LWW，server_time 校时钟 */
 window.dwSync=(function(){
-  const API='https://teacher-rating-api.pages.dev';
+  const API='https://jumaoqaq.cn';
   const META_KEY='dw_sync_meta_v1';
   const RECALC={wheatstone:'calcWheatstone',youngs:'calcYoungs',thermal:'calcThermal',millikan:'calcMillikan',galvanometer:'calcGalv',labview:'calcLV',photoresistor:'calcPhoto',rlc:'calcRLC',em:'calcEM',dynamics:'calcDyn',string:'calcString',magnetic:'calcMag',inertia:'calcInertia',sound:'calcSound',grating:'calcGrating',average:'calcAverage',tools:'calcFit'};
   let meta={lastSync:0,dirty:{}};

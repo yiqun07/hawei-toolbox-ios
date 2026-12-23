@@ -22,7 +22,18 @@ assert 'case .seats: LibraryReservation()' in app and 'libspace.hitwh.edu.cn' in
 assert 'legacyFolder' in (root/"Campus.swift").read_text()
 swift = "import SwiftUI\n" + app[app.index("enum Module:"):app.index("@MainActor\nfinal class FeatureSettings")]
 swift += home[home.index("enum HomeLayout"):home.index("struct HomeCardIcon")]
+swift += "import UniformTypeIdentifiers\n" + home[home.index("private struct BehaviorEntry:"):home.index("struct BehaviorRecords:")]
 swift += r'''
+private var ledger = try BehaviorLedger(Data())
+try ledger.add(title:"=1+1",note:"a,b",points:1.5,category:"学习")
+let csv = String(decoding:BehaviorCSV(ledger.entries).bytes,as:UTF8.self)
+precondition(csv.contains("\"'=1+1\"") && csv.contains("\"a,b\"") && csv.contains("学习"))
+var oldRow = try JSONSerialization.jsonObject(with:ledger.encoded()) as! [[String:Any]]
+oldRow[0].removeValue(forKey:"category")
+private let migrated = try BehaviorLedger(JSONSerialization.data(withJSONObject:oldRow))
+precondition(migrated.total == 1.5 && migrated.entries.first?.category == nil)
+precondition(HomeLayout.selectable.contains(.clubs) && HomeLayout.selectable.contains(.mayuan))
+print("PASS legacy behavior notes, safe CSV quoting and new campus cards")
 precondition(!HomeLayout.selectable.contains(.community))
 precondition(Module(rawValue:"haxiaogong") == nil)
 precondition(HomeLayout.cards("teachers,haxiaogong,seats,video") == [.teachers,.seats,.video])

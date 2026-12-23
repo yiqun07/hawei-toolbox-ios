@@ -28,7 +28,7 @@ struct CommunityAdmin: View {
                         }
                         if session.admin {
                             Section {
-                                Link("原站审核后台", destination: URL(string: "https://jumaoqaq.pages.dev/admin")!)
+                                Link("原站审核后台", destination: CommunityHost.root.appending(path: "admin.html"))
                             } footer: {
                                 Text("批量发券和流水查询请使用原站后台，需相应管理权限。")
                             }
