@@ -49,6 +49,10 @@ enum CommunityHost {
         return url
     }
 
+    static func loginName(_ value: String) -> String {
+        schoolEmail(value) ?? value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func schoolEmail(_ value: String) -> String? {
         let domain = "stu.hit.edu.cn"
         let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

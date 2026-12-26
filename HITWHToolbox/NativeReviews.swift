@@ -118,6 +118,22 @@ final class CommunitySession: ObservableObject {
     func request(_ path: String, _ method: String = "GET", _ body: RainJSON? = nil,
                  upload: (type: String, bytes: Data)? = nil, checkingOther: Bool = false) async throws -> RainJSON {
         try Task.checkCancellation()
+        // The public groups page permits staff to manage visible entries. Listing
+        // hidden groups and changing their order or status are separate admin actions.
+        let groupFields: Set<String> = ["id", "name", "group_no", "description", "qr_clear", "qr_data"]
+        let publicGroupEdit = method == "POST" && body.map { fields in
+            (path == "/api/admin/friend-groups/save" && Set(fields.keys).isSubset(of: groupFields))
+            || (path == "/api/admin/friend-groups/action" && fields.text("action") == "delete"
+                && Set(fields.keys) == ["id", "action"])
+        } == true
+        if path.hasPrefix("/api/admin/friend-groups/") && !(admin || (operatorOnly && publicGroupEdit)) {
+            throw AssessmentFailure.message("当前账号没有此项友群管理权限。")
+        }
+        if !signedIn && ((path.hasPrefix("/api/majors/") && method != "GET")
+                         || (path.hasPrefix("/api/club/") && method != "GET")
+                         || path.hasPrefix("/api/stickers/")) {
+            throw AssessmentFailure.message("请先登录社区账号。")
+        }
         if path.hasPrefix("/api/admin/life/") && !canManage { throw AssessmentFailure.message("当前账号没有生活点评管理权限。") }
         if path.hasPrefix("/api/admin/titles") || path.hasPrefix("/api/admin/tickets") {
             throw AssessmentFailure.message("称号与兑换券管理仅在网页后台开放。")
@@ -137,7 +153,7 @@ final class CommunitySession: ObservableObject {
             let route = String(path.prefix { $0 != "?" })
             let restrictedPosts = ["/api/teachers", "/api/courses", "/api/replies", "/api/course-replies"]
             let blocked = (method == "POST" && restrictedPosts.contains(route))
-                || (route.hasPrefix("/api/admin/") && !route.hasPrefix("/api/admin/life/"))
+                || (route.hasPrefix("/api/admin/") && !route.hasPrefix("/api/admin/life/") && !publicGroupEdit)
                 || route.hasPrefix("/api/users") || route.hasSuffix("/tickets")
                 || (route.hasPrefix("/api/reports") && !(route == "/api/reports" && method == "POST"))
                 || route == "/api/courses/import" || route == "/api/teachers/merge"
@@ -145,7 +161,7 @@ final class CommunitySession: ObservableObject {
             if blocked { throw AssessmentFailure.message("该操作仅限完整管理员。") }
         }
         guard let url = CommunityHost.api(path) else { throw RainError.response }
-        let ratingWrite = method == "POST" && ["/api/reviews", "/api/course-reviews"].contains(path)
+        let ratingWrite = method == "POST" && ["/api/reviews", "/api/course-reviews", "/api/majors/reviews"].contains(path)
         let ratingKey = ratingWrite ? storageAccount + path : nil
         if let ratingKey, !pendingRatings.insert(ratingKey).inserted {
             throw AssessmentFailure.message("上一条评分正在提交，请稍候。")
@@ -167,7 +183,8 @@ final class CommunitySession: ObservableObject {
         }
         if !credential.isEmpty { req.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization") }
         if let upload {
-            guard path == "/api/life/images", method == "POST", signedIn else { throw RainError.response }
+            guard ["/api/life/images","/api/club/upload"].contains(path), method == "POST", signedIn else { throw RainError.response }
+            if path == "/api/club/upload" { req.timeoutInterval = 180 }
             req.setValue(upload.type, forHTTPHeaderField: "Content-Type")
             req.httpBody = upload.bytes
         } else if let body {
@@ -261,7 +278,7 @@ final class CommunitySession: ObservableObject {
                   code.utf8.allSatisfy({ (48...57).contains($0) }) else { throw RainError.response }
             reply = try await request("/api/auth/login-code", "POST", ["email": email, "code": code])
         } else {
-            reply = try await request("/api/auth/login", "POST", ["nickname": name, "password": password])
+            reply = try await request("/api/auth/login", "POST", ["nickname": CommunityHost.loginName(name), "password": password])
         }
         guard generation == start else { throw CancellationError() }
         let profile = reply.object("user")
@@ -369,6 +386,8 @@ private struct CommunityAccountForm: View {
                 Section("个人资料") {
                     if session.user.flag("email_bound") || !session.user.text("email").isEmpty {
                         LabeledContent("校园邮箱", value: session.user.text("email").isEmpty ? "已绑定" : session.user.text("email"))
+                    } else if session.user.flag("club_admin") || !session.user.object("club_admin").isEmpty {
+                        LabeledContent("校园邮箱", value: "社团管理员无需绑定")
                     } else {
                         NavigationLink("绑定校园邮箱") { CampusEmailPage(mode: .bind).id(session.storageAccount) }
                         if let deadline = session.user.timestamp("email_bind_deadline") {
@@ -378,8 +397,8 @@ private struct CommunityAccountForm: View {
                     PhotosPicker("更换头像", selection: $avatarPhoto, matching: .images)
                     Button("修改昵称") { editor = .profile }
                     DisclosureGroup("修改密码") {
-                        SecureField("原密码", text: $password)
-                        SecureField("新密码（至少 8 位）", text: $newPassword)
+                        CommunityPassword(title: "原密码", value: $password)
+                        CommunityPassword(title: "新密码（至少 8 位）", value: $newPassword, newPassword: true)
                         Button("保存新密码") {
                             run {
                                 let reply = try await session.request("/api/me/password", "POST", ["old": password, "new": newPassword])
@@ -409,18 +428,10 @@ private struct CommunityAccountForm: View {
                 }
             } else {
                 Section("社区账号") {
-                    TextField("昵称或校园邮箱", text: $nickname).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $password).textContentType(.password)
+                    TextField("昵称、10 位学号或校园邮箱", text: $nickname).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    CommunityPassword(title: "密码", value: $password, submit: login)
                     CommunityConsent(agreed:$agreed)
-                    Button("登录") {
-                        run {
-                            let reply = try await session.request("/api/auth/login", "POST",
-                                ["nickname": nickname.trimmingCharacters(in: .whitespacesAndNewlines), "password": password])
-                            guard !reply.text("token").isEmpty else { throw RainError.response }
-                            try session.install(reply.text("token"), user: reply.object("user"))
-                            password = ""
-                        }
-                    }.disabled(!agreed || nickname.isEmpty || password.isEmpty)
+                    Button("登录", action: login).disabled(!agreed || nickname.isEmpty || password.isEmpty)
                     NavigationLink("校园邮箱验证码登录") { CampusEmailPage(mode: .login) }
                     NavigationLink("注册社区账号") { CampusEmailPage(mode: .register) }
                     NavigationLink("忘记密码") { CampusEmailPage(mode: .reset) }
@@ -515,6 +526,17 @@ private struct CommunityAccountForm: View {
         }
     }
 
+    private func login() {
+        let name = CommunityHost.loginName(nickname)
+        guard agreed, !name.isEmpty, !password.isEmpty, !busy else { return }
+        run {
+            let reply = try await session.request("/api/auth/login", "POST", ["nickname": name, "password": password])
+            guard !reply.text("token").isEmpty else { throw RainError.response }
+            try session.install(reply.text("token"), user: reply.object("user"))
+            password = ""
+        }
+    }
+
     private func run(_ operation: @escaping () async throws -> Void) {
         guard !busy else { return }
         let generation = session.generation
@@ -537,33 +559,35 @@ private struct AddCommunityAccount: View {
     @State private var busy = false
     @State private var failure: String?
 
+    private func login() {
+        guard !busy, agreed, !CommunityHost.loginName(nickname).isEmpty, !password.isEmpty else { return }
+        busy = true
+        failure = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await session.addAccount(nickname: nickname, password: password)
+                password = ""
+                dismiss()
+            } catch is CancellationError { dismiss() }
+            catch { failure = error.toolboxMessage }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("昵称或校园邮箱", text: $nickname).textContentType(.username)
+                    TextField("昵称、10 位学号或校园邮箱", text: $nickname).textContentType(.username)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("密码", text: $password).textContentType(.password)
+                    CommunityPassword(title: "密码", value: $password, submit: login)
                     CommunityConsent(agreed:$agreed)
                 } footer: {
                     Text("登录后将切换到新账号。两个账号的登录凭证只保存在本机钥匙串中，应用不保存密码。")
                 }
                 NavigationLink("校园邮箱验证码登录") { CampusEmailPage(mode: .second, completed: { dismiss() }) }
                 if let failure { Text(failure).foregroundStyle(.red) }
-                Button {
-                    guard !busy else { return }
-                    busy = true
-                    failure = nil
-                    Task {
-                        defer { busy = false }
-                        do {
-                            try await session.addAccount(nickname: nickname, password: password)
-                            password = ""
-                            dismiss()
-                        } catch is CancellationError { dismiss() }
-                        catch { failure = error.toolboxMessage }
-                    }
-                } label: {
+                Button(action: login) {
                     HStack {
                         Spacer()
                         if busy { ProgressView() } else { Text("登录并切换").fontWeight(.semibold) }
@@ -618,7 +642,7 @@ private struct CommunityContribution: View {
                 Text("总榜").tag(false)
                 Text("月榜").tag(true)
             }.pickerStyle(.segmented)
-            Text(monthly ? "每月 16 日结算上周期前十并清零。本周期每日登录加 1 分，最多 15 分，每投一票加 1 分，另计新增评价、添加和奖励分。" : "加入每天 1 分，有效评价每条 1.5 分，添加老师或课程每项 1 分，每投一票加 1 分，另计奖励分。")
+            Text(monthly ? "每月 16 日结算上周期前十并清零。本周期每日登录加 1 分，最多 15 分，每投一票加 1 分，新增评价与添加包含生活点评和生活地点，另计奖励分。" : "加入每天 1 分，有效评价和生活点评每条 1.5 分，添加老师、课程或生活地点每项 1 分，每投一票加 1 分，另计奖励分。")
                 .font(.footnote).foregroundStyle(.secondary)
             Section(monthly ? "我的本周期贡献" : "我的贡献值") {
                 if let detailError { Text(detailError).foregroundStyle(.secondary); Button("重试") { Task { await load() } } }
@@ -756,7 +780,7 @@ struct ReviewSort {
 struct NativeReviews: View {
     let kind: ReviewKind
     @EnvironmentObject private var session: CommunitySession
-    @State private var items: [RatedRow] = []
+    @StateObject private var page = LifePage()
     @State private var search = ""
     @State private var sort = ReviewSort()
     @State private var adding = false
@@ -769,64 +793,72 @@ struct NativeReviews: View {
     @State private var loginPrompt = false
     @State private var accountSheet = false
     @State private var listVersion = 0
-    @State private var loading = true
     @State private var error: String?
-
+    private var query: String {
+        LifeAPI.path(kind.path, [
+            "sort": sort.field == "mine" ? "avg" : sort.field, "dir": sort.ascending ? "asc" : "desc",
+            "keyword": search.trimmingCharacters(in: .whitespacesAndNewlines),
+            kind.teacher ? "subject" : "major": filter
+        ])
+    }
     private var filteredItems: [RatedRow] {
+        let items = page.rows.map { RatedRow(data: $0.fields) }
+        guard sort.field == "mine" else { return items }
         let mine = Set(personal.keys)
-        var matches: [(row: RatedRow, keys: [Double])] = []
-        for item in items {
-            if !filter.isEmpty && !categories(item).contains(filter) { continue }
-            if !search.isEmpty {
-                let subjects = categories(item).joined(separator: " ")
-                let terms = [item.data.text("name"), subjects, item.data.text("majors")]
-                if !terms.joined(separator: " ").localizedCaseInsensitiveContains(search) { continue }
+        return items.sorted { sort.keys($1.data, mine: mine).lexicographicallyPrecedes(sort.keys($0.data, mine: mine)) }
+    }
+    private var categoriesShown: [String] {
+        let options = page.metadata.rows(kind.teacher ? "subjects" : "majors").map { $0.text("name") }
+        return Set(options + (filter.isEmpty ? [] : [filter]) + filteredItems.flatMap(categories)).sorted()
+    }
+
+    private var loadKey: String { "\(query)-\(sort.field)-\(listVersion)-\(session.storageAccount)" }
+    private var noResults: Bool { page.rows.isEmpty && !page.loading && page.error == nil && error == nil }
+
+    private func entry(_ item: RatedRow) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NavigationLink {
+                NativeReviewDetail(kind: kind, item: item).onDisappear { listVersion += 1 }
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(item.data.text("name")).font(.headline)
+                        let subtitle = categories(item).joined(separator: " / ")
+                        if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+                        Text("\(item.data.text("n")) 条评价").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let avg = Double(item.data.text("avg")) {
+                        Label(avg.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                    }
+                }.padding(.vertical, 3)
             }
-            matches.append((item, sort.keys(item.data, mine: mine)))
+            .disabled(saving != nil)
+            ratingControls(item)
         }
-        matches.sort { $1.keys.lexicographicallyPrecedes($0.keys) }
-        return matches.map { $0.row }
+    }
+
+    private var results: some View {
+        List {
+            if let error { Text(error); Button("重试") { Task { await loadPersonal() } } }
+            if noResults { ContentUnavailableView("没有匹配的" + kind.name, systemImage: "magnifyingglass") }
+            ForEach(filteredItems) { item in entry(item) }
+            LifeFooter(page: page) { next in await load(next: next) }
+        }
     }
 
     var body: some View {
-        List {
-            if loading { ProgressView("加载中") }
-            if let error { Text(error); Button("重试") { Task { await load() } } }
-            let visible = filteredItems
-            if visible.isEmpty && !loading && error == nil {
-                ContentUnavailableView("没有匹配的" + kind.name, systemImage: "magnifyingglass")
-            }
-            ForEach(visible) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    NavigationLink {
-                        NativeReviewDetail(kind: kind, item: item).onDisappear { listVersion += 1 }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(item.data.text("name")).font(.headline)
-                                let subtitle = categories(item).joined(separator: " / ")
-                                if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                                Text("\(item.data.text("n")) 条评价").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if let avg = Double(item.data.text("avg")) {
-                                Label(avg.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill")
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
-                            }
-                        }.padding(.vertical, 3)
-                    }
-                    .disabled(saving != nil)
-                    ratingControls(item)
-                }
-            }
-        }
+        results
         .navigationTitle(kind.name + "评价")
         .searchable(text: $search, prompt: kind.teacher ? "搜索姓名或科目" : "搜索课程或专业")
         .toolbar { sortMenu }
         .task(id: String(listVersion) + ":" + session.storageAccount) {
             personal = [:]
-            await load()
             await loadPersonal()
+        }
+        .task(id: loadKey) {
+            await load(debounce: !search.isEmpty)
         }
         .refreshable { await load(); await loadPersonal() }
         .alert("请先登录社区账号", isPresented: $loginPrompt) {
@@ -862,7 +894,7 @@ struct NativeReviews: View {
             }
             Picker(kind.teacher ? "科目" : "适用专业", selection: $filter) {
                 Text("全部").tag("")
-                ForEach(Set(items.flatMap(categories)).sorted(), id: \.self) { Text($0).tag($0) }
+                ForEach(categoriesShown, id: \.self) { Text($0).tag($0) }
             }
             if !session.operatorOnly { Button("添加" + kind.name) { adding = true } }
             if !kind.teacher && session.admin { Button("批量导入课程") { importing = true } }
@@ -899,6 +931,7 @@ struct NativeReviews: View {
     }
 
     private func loadPersonal() async {
+        error = nil
         guard session.signedIn else { return }
         let account = session.storageAccount
         let revision = ratingRevision
@@ -944,14 +977,10 @@ struct NativeReviews: View {
         }.filter { !$0.isEmpty }
     }
 
-    private func load() async {
-        do {
-            let json = try await session.request(kind.path + "?sort=avg")
-            guard !Task.isCancelled else { return }
-            items = json.rows(kind.list).map(RatedRow.init)
-            error = nil
-        } catch { if !Task.isCancelled { self.error = error.toolboxMessage } }
-        loading = false
+    private func load(next: Bool = false, debounce: Bool = false) async {
+        // 未评价优先需要把本人记录与全部候选项合并，其余排序交给服务端分页。
+        await page.load(session, path: query, key: kind.list, next: next, debounce: debounce,
+                        minimum: sort.field == "mine" ? Int.max : 20)
     }
 }
 

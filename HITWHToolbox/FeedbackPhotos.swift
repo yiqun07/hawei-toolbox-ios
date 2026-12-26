@@ -272,6 +272,9 @@ struct StickerLibrary: View {
     var body: some View {
         List {
             Section {
+                NavigationLink("表情包商店") {
+                    StickerStore().id(session.storageAccount)
+                }
                 PhotosPicker("上传表情包", selection: $picker, matching: .images)
                 if busy { ProgressView() }
                 if !status.isEmpty { Text(status).font(.footnote) }
@@ -345,5 +348,75 @@ struct StickerLibrary: View {
             rows = try await session.request("/api/stickers/mine").rows("stickers").compactMap(LifeRecord.init)
             status = rows.isEmpty ? "暂时没有表情包" : ""
         } catch { status = error.toolboxMessage }
+    }
+}
+
+private struct StickerStore: View {
+    @EnvironmentObject private var session: CommunitySession
+    @State private var order = "latest"
+    @State private var items: [LifeRecord] = []
+    @State private var saved = Set<Int>()
+    @State private var pending: LifeRecord?
+    @State private var loading = false
+    @State private var saving = false
+    @State private var failure = ""
+    var body: some View {
+        ScrollView {
+            Picker("排序", selection: $order) {
+                Text("最新").tag("latest")
+                Text("最热").tag("hot")
+            }.pickerStyle(.segmented)
+            if !failure.isEmpty {
+                Text(failure).font(.footnote)
+                Button("重试") { Task { await load() } }
+            }
+            if loading || saving { ProgressView().padding() }
+            else if items.isEmpty && failure.isEmpty {
+                ContentUnavailableView("暂无已审核的表情包", systemImage: "face.smiling")
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 12)], spacing: 12) {
+                ForEach(items) { row in
+                    let owned = saved.contains(row.id) || row.fields.flag("owned")
+                    Button { pending = row } label: {
+                        VStack(spacing: 8) {
+                            StickerImage(id: row.id, version: row.fields.countValue("ver")).frame(height: 78)
+                            Label(owned ? "已添加" : "添加", systemImage: owned ? "checkmark" : "plus").font(.caption.bold())
+                        }.frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                    }.disabled(owned)
+                }
+            }
+        }
+        .padding(.horizontal).navigationTitle("表情包商店").navigationBarTitleDisplayMode(.inline)
+        .disabled(saving)
+        .task(id: order) { await load() }
+        .refreshable { await load() }
+        .confirmationDialog("添加到我的表情包？", isPresented: Binding(get: { pending != nil },
+            set: { if !$0 { pending = nil } }), titleVisibility: .visible, presenting: pending) { row in
+            Button("添加") {
+                guard !saving, session.signedIn else { return }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        _ = try await session.request("/api/stickers/\(row.id)/save", "POST", [:])
+                        saved.insert(row.id)
+                        failure = ""
+                    } catch { failure = error.toolboxMessage }
+                }
+            }
+        }
+    }
+    private func load() async {
+        let active = order
+        loading = true
+        failure = ""
+        items = []
+        defer { if active == order { loading = false } }
+        do {
+            let result = try await session.request("/api/stickers/store?sort=" + active)
+            guard active == order, !Task.isCancelled else { return }
+            items = result.rows("stickers").compactMap(LifeRecord.init)
+        } catch { if !Task.isCancelled { failure = error.toolboxMessage } }
     }
 }

@@ -115,6 +115,8 @@ final class LifePage: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var more = false
     @Published var error: String?
+    // Metadata and rows always belong to the same first page and account.
+    @Published private(set) var metadata: RainJSON = [:]
     private var requestID = UUID()
     private var current = ""
     private var offset = 0
@@ -127,6 +129,7 @@ final class LifePage: ObservableObject {
         requestID = id
         if current != identity {
             rows = []
+            metadata = [:]
             more = false
             current = identity
             offset = 0
@@ -139,6 +142,7 @@ final class LifePage: ObservableObject {
             if debounce { try await Task.sleep(for: .milliseconds(300)) }
             var resultRows: [LifeRecord] = next ? rows : []
             var seen = Set(resultRows.map(\.id))
+            var firstPage: RainJSON?
             var position = start
             var hasMore = false
             repeat {
@@ -150,6 +154,7 @@ final class LifePage: ObservableObject {
                 guard let data = (json[key] ?? json["items"] ?? json["list"] ?? json["rows"]) as? [RainJSON] else {
                     throw AssessmentFailure.message("列表返回格式与接口说明不一致。")
                 }
+                if position == 0 { firstPage = json.filter { $0.key != key } }
                 let batch = data.compactMap(LifeRecord.init)
                 guard batch.count == data.count else { throw AssessmentFailure.message("记录缺少有效编号。") }
                 let added = batch.filter { seen.insert($0.id).inserted }
@@ -157,6 +162,7 @@ final class LifePage: ObservableObject {
                 position += batch.count
                 hasMore = !added.isEmpty && (json["has_more"] == nil ? batch.count == 20 : json.flag("has_more"))
             } while !next && minimum > 20 && hasMore && position < minimum
+            if let firstPage { metadata = firstPage }
             rows = resultRows
             offset = position
             more = hasMore

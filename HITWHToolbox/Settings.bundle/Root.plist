@@ -102,6 +102,36 @@
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 			<key>Title</key>
+			<string>习思想背诵手册</string>
+			<key>Key</key>
+			<string>feature.manual</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>友群广场</string>
+			<key>Key</key>
+			<string>feature.groups</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>专业评价</string>
+			<key>Key</key>
+			<string>feature.majors</string>
+			<key>DefaultValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
 			<string>长江雨课堂</string>
 			<key>Key</key>
 			<string>feature.rainClassroom</string>

@@ -2,9 +2,9 @@
 
 社区维护的 iOS 移植版。基于 [jumaoQAQ/hitwh-toolbox](https://github.com/jumaoQAQ/hitwh-toolbox) 的 `2b14b4e`，适用于 iOS / iPadOS 17 及以上。
 
-## iOS 3.2.0 · 构建 30 测试版
+## iOS 3.4.0 · 构建 31 测试版
 
-**[下载 iOS 测试版](https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/v3.2.0-beta.30)** · [全部版本](https://github.com/yiqun07/hawei-toolbox-ios/releases) · [历史安装包及校验值](https://github.com/yiqun07/hawei-toolbox-ios/tree/archive/ipa)
+**[下载 iOS 测试版](https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/v3.4.0-beta.31)** · [全部版本](https://github.com/yiqun07/hawei-toolbox-ios/releases) · [历史安装包及校验值](https://github.com/yiqun07/hawei-toolbox-ios/tree/archive/ipa)
 
 在 Releases 的 Assets 中下载以 .ipa 结尾的安装包。请先核对 SHA-256，再用自己的签名安装。源码压缩包用于开发。测试版连接 [正式社区](https://jumaoqaq.cn/)，提交评价和发送消息会产生实际记录。
 

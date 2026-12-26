@@ -5,13 +5,19 @@ struct ToolboxGuide: View {
         List {
             Section("首页与账号") {
                 Text("轻点首页的「编辑」可添加、隐藏或拖动卡片。仍可从「更多功能」打开已启用的功能。")
-                Text("打开「设置」即可管理社区账号。雨课堂和学校账号在下方的「其他账号」中，功能开关可在 iOS 系统设置中调整。")
+                Text("打开「设置」即可管理社区账号。雨课堂账号在下方的「其他账号」中，功能开关可在 iOS 系统设置中调整。")
             }
             Section("如何切换社区账号？") {
                 Text("在「设置」顶部轻点「添加第二个账号」，登录后点备用账号旁的「切换」即可换回。点旁边的更多按钮可从本机移除备用账号。退出当前账号不会自动登录另一个账号。")
             }
             Section("怎么修改评价？") {
                 Text("登录社区后可直接点列表中的星星，原评论会保留。打开老师或课程详情，可分项打分、上传表情或修改评价。")
+            }
+            Section("专业评价和友群广场在哪里？") {
+                Text("打开「更多功能」可按学院查找专业，或搜索校园群名称和群号。轻点群二维码可放大并分享。")
+            }
+            Section("背诵手册如何安排复习？") {
+                Text("今天会先显示到期的题目，再显示新题。自测时选择「没想起」会在 10 分钟后重练，选择「不完整」会在 1 小时后重练。选「能复述」后，复习间隔从 1 天逐步延长至 30 天。")
             }
             Section("如何佩戴称号？") {
                 Text("打开「设置 → 我的称号」，选中已拥有的称号并轻点「佩戴」。兑换不会自动佩戴。")
@@ -213,7 +219,7 @@ struct DeleteCommunityAccount: View {
             Section {
                 LabeledContent("当前账号",value:session.user.text("nickname") + (session.communityNumber ?? ""))
                 Text("注销不可恢复。该账号的评价、回复、头像、收藏、投票、消息、称号与上传的图片等将被清理。添加的老师、课程和地点等公共条目可匿名保留。备用账号不会注销。")
-                SecureField("当前密码",text:$password).textContentType(.password)
+                CommunityPassword(title: "当前密码", value: $password)
                 if let failure { Text(failure).foregroundStyle(.red) }
                 Button("注销当前社区账号",role:.destructive) { confirm = true }
                     .disabled(password.isEmpty || session.storageAccount != account || !session.signedIn)
@@ -232,6 +238,30 @@ struct DeleteCommunityAccount: View {
                 }
             }
         }
+    }
+}
+
+struct CommunityPassword: View {
+    let title: String
+    @Binding var value: String
+    var newPassword = false
+    var submit: (() -> Void)? = nil
+    @State private var visible = false
+    @Environment(\.scenePhase) private var scene
+    var body: some View {
+        HStack {
+            Group {
+                if visible { TextField(title, text: $value) }
+                else { SecureField(title, text: $value) }
+            }
+            .textContentType(newPassword ? .newPassword : .password)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .submitLabel(submit == nil ? .done : .go).onSubmit { submit?() }
+            Button(visible ? "隐藏密码" : "显示密码", systemImage: visible ? "eye.slash" : "eye") {
+                visible.toggle()
+            }.labelStyle(.iconOnly).buttonStyle(.borderless)
+        }.privacySensitive()
+        .onChange(of: scene) { _, state in if state != .active { visible = false } }
     }
 }
 
@@ -279,7 +309,7 @@ struct CampusEmailPage: View {
                     .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .onChange(of: address) { code = ""; message = "" }
                 HStack {
-                    TextField("6 位验证码", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                    TextField("6 位验证码", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode).onSubmit { submitIfReady() }
                     TimelineView(.periodic(from: .now, by: 1)) { tick in
                         let remaining = Int(ceil(retryAt.timeIntervalSince(tick.date)))
                         Button(remaining > 0 ? "\(remaining) 秒后重发" : "发送验证码") {
@@ -290,18 +320,14 @@ struct CampusEmailPage: View {
                     }.fixedSize()
                 }
                 if mode.newPassword {
-                    SecureField("社区密码（至少 8 位）", text: $password).textContentType(.newPassword)
+                    CommunityPassword(title: "社区密码（至少 8 位）", value: $password, newPassword: true, submit: submitIfReady)
                 }
             } footer: {
                 Text("输入学号会自动补全校园邮箱域名 stu.hit.edu.cn。请勿在工具箱输入学校邮箱的密码。")
             }
             if mode != .reset && mode != .bind { Section { CommunityConsent(agreed: $agreed) } }
             if !message.isEmpty { Text(message).font(.callout) }
-            Button {
-                guard let email, canSubmit, !saving else { return }
-                saving = true
-                Task { await submit(email) }
-            } label: {
+            Button(action: submitIfReady) {
                 HStack {
                     Text(mode.rawValue)
                     if saving || sending { ProgressView() }
@@ -335,6 +361,12 @@ struct CampusEmailPage: View {
         }
     }
 
+    private func submitIfReady() {
+        guard let email, canSubmit, !saving, !sending else { return }
+        saving = true
+        Task { await submit(email) }
+    }
+
     private func sendCode(_ email: String) async {
         defer { sending = false }
         var body: RainJSON = ["email": email]
@@ -342,8 +374,8 @@ struct CampusEmailPage: View {
         if mode == .reset { body["purpose"] = "reset" }
         do {
             let reply = try await session.request("/api/auth/send-code", "POST", body)
-            retryAt = Date().addingTimeInterval(Double(reply.text("retry_after")) ?? 60)
-            message = "验证码已发送，请查收校园邮箱。"
+            retryAt = Date().addingTimeInterval(Double(reply.text("retry_after")) ?? 30)
+            message = "验证码已发送。若未收到，请核对学号并检查垃圾邮件和广告邮件。"
         } catch { message = error.toolboxMessage }
     }
 

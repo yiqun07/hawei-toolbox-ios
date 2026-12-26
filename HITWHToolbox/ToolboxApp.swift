@@ -19,12 +19,15 @@ struct ToolboxApp: App {
 }
 
 enum Module: String, CaseIterable, Identifiable {
-    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, ideas, mailbox, clubs, mayuan
+    case video, wish, behavior, files, seats, teachers, courses, life, rainClassroom, labs, calculators, cloud, community, ideas, mailbox, clubs, mayuan, majors, groups, manual
     var id: Self { self }
     var card: (title: String, detail: String, icon: String, color: Color) {
         switch self {
+        case .majors: ("专业评价", "按学院查看就读体验", "graduationcap.fill", .teal)
+        case .groups: ("友群广场", "校园群号与二维码", "bubble.left.and.bubble.right.fill", .blue)
+        case .manual: ("习思想背诵手册", "窈冥 · 68 道简答题", "book.closed.fill", .red)
         case .clubs: ("社团与竞赛", "活动、招新与资料", "person.3.fill", .indigo)
-        case .mayuan: ("马原刷题", "练习与错题回顾", "checklist", .pink)
+        case .mayuan: ("马原刷题", "c_kiter · 303 选择题与 84 主观题", "checklist", .pink)
         case .life: ("生活点评", "校园与周边口碑", "mappin.and.ellipse", .orange)
         case .ideas: ("大家来投票", "投票决定下一个功能", "chart.bar.xaxis", .indigo)
         case .mailbox: ("校长信箱", "需连接校园网", "envelope.fill", .teal)
@@ -108,11 +111,9 @@ struct ToolboxHome: View {
     @State private var releaseTag: String?
     @Environment(\.openURL) private var openURL
     @State private var rainTab = "课程"
-    @AppStorage("titles.notice.293") private var titleSeen = false
-    @AppStorage("cards.notice.293.23") private var newSeen = false
+    @AppStorage("cards.notice.340") private var newSeen = false
     @AppStorage("cards.recommend.ideas") private var recommend = true
-    @State private var announce = false
-    private var newCards: [Module] { [Module.life, .ideas, .mailbox].filter { !features.disabled.contains($0) && !visible.contains($0) } }
+    private var newCards: [Module] { [Module.majors, .groups, .manual].filter { !features.disabled.contains($0) && !visible.contains($0) } }
     private var pollBadges: Bool { scene == .active && community.signedIn && !features.disabled.contains(.community) }
     private var visible: [Module] { HomeLayout.cards(order, compact: compact).filter { !features.disabled.contains($0) } }
 
@@ -155,7 +156,7 @@ struct ToolboxHome: View {
                             } else { Button("编辑首页卡片") { managing = true } }
                         }
                 }
-                if recommend && newCards.contains(.ideas) && newSeen {
+                if recommend && !features.disabled.contains(.ideas) && !visible.contains(.ideas) && newSeen {
                     HStack {
                         NavigationLink(value: ToolboxRoute.feature(.ideas)) {
                             HomeCardIcon(module: .ideas, size: 36)
@@ -224,8 +225,9 @@ struct ToolboxHome: View {
                     .navigationTitle("更多功能")
                 case .feature(let module):
                     destination(module)
+                        .modifier(ModuleSharing(module: module))
                         .onAppear {
-                            if module == .ideas || module == .mailbox || module == .life {
+                            if module == .majors || module == .groups || module == .manual {
                                 UserDefaults.standard.set(true, forKey: "cards.seen." + module.rawValue)
                             }
                         }
@@ -247,7 +249,7 @@ struct ToolboxHome: View {
             if let tag = await IOSRelease.check() { releaseTag = tag }
         }
         .alert("有新的 iOS 正式版", isPresented: Binding(get: {
-            releaseTag != nil && bulletin == nil && !announce && path.isEmpty && !managing
+            releaseTag != nil && bulletin == nil && path.isEmpty && !managing
         },set:{ if !$0 { releaseTag = nil } }),presenting:releaseTag) { tag in
             Button("查看下载") {
                 openURL(URL(string:"https://github.com/yiqun07/hawei-toolbox-ios/releases/tag/" + tag)!)
@@ -275,13 +277,6 @@ struct ToolboxHome: View {
             }.presentationDetents([.medium, .large])
              .onDisappear { UserDefaults.standard.set(item.id, forKey: "notice.lastID") }
         }
-        .onAppear { announce = !titleSeen && !features.disabled.contains(.community) && community.storageAccount != "pending" }
-        .alert("称号系统上线了", isPresented: $announce) {
-            Button("前往我的称号") { titleSeen = true; path.append(.titles) }
-            Button("我已知晓", role: .cancel) { titleSeen = true }
-        } message: {
-            Text("参与社区评价、反馈有机会获得兑换券。到社区账号中的「我的称号」解锁和佩戴称号，也可以查看贡献榜称号。")
-        }
         .task(id: "\(pollBadges)-\(community.storageAccount)-\(community.admin)") {
             guard pollBadges else { return }
             while !Task.isCancelled {
@@ -302,6 +297,9 @@ struct ToolboxHome: View {
             Text("此功能已关闭")
         } else {
             switch module {
+            case .majors: MajorReviews().id(community.storageAccount)
+            case .groups: FriendGroups().id(community.storageAccount)
+            case .manual: StudyManual()
             case .clubs: ClubHub().id(community.storageAccount)
             case .mayuan: CampusBrowser(title: "马原刷题", url: CommunityHost.root.appending(path: "mayuan/"))
             case .life: LifeList()
@@ -720,6 +718,7 @@ struct CommunityEditor: View {
                     }
                 }
                 FeedbackPhotos(images: $attachments, processing: $processing).id(account)
+                LabeledContent("联系原作者 · QQ") { Text("3409926706").textSelection(.enabled) }
             }
             if let error { Text(error).foregroundStyle(.red) }
             if sent {

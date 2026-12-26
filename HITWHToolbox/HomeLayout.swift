@@ -350,11 +350,11 @@ struct BehaviorRecords: View {
 
 struct NewCardLabel: View {
     let module: Module
-    @AppStorage("cards.seen.ideas") private var ideasSeen = false
-    @AppStorage("cards.seen.life") private var lifeSeen = false
-    @AppStorage("cards.seen.mailbox") private var mailboxSeen = false
+    @AppStorage("cards.seen.majors") private var majorsSeen = false
+    @AppStorage("cards.seen.groups") private var groupsSeen = false
+    @AppStorage("cards.seen.manual") private var manualSeen = false
     var body: some View {
-        if (module == .ideas && !ideasSeen) || (module == .mailbox && !mailboxSeen) || (module == .life && !lifeSeen) {
+        if (module == .majors && !majorsSeen) || (module == .groups && !groupsSeen) || (module == .manual && !manualSeen) {
             Text("NEW").font(.caption2.bold()).foregroundStyle(.white)
                 .padding(.horizontal, 6).padding(.vertical, 2).background(.orange, in: Capsule())
         }
@@ -372,6 +372,7 @@ struct ToolboxCredits: View {
                 NavigationLink("使用说明与常见问题") { ToolboxGuide() }
                 NavigationLink("更新日志") { ToolboxChanges() }
             }
+            Section("学习资料") { Text("习思想简答背诵手册 · 窈冥"); Text("马原刷题 · c_kiter") }
             Section("感谢早期贡献者") { Text("栋梁之才、墩猫、季秋羽、路飞、千夏、_aso_、长空") }
             NavigationLink("支持作者") { SupportAuthor() }
         }.navigationTitle("关于与致谢")
