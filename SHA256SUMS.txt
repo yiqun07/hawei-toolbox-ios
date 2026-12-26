@@ -1,3 +1,4 @@
+d95d915e508ab77efc1b3e7c9f9f74fd6579b28795a6e998b26c473fa7ac3923  Hawei-iOS-3.4.0-31-unsigned.ipa
 ef670d34a034e2104ab42f784d2907c40e52de8c3bd60448f4ac94e7077df44e  Hawei-iOS-3.2.0-30-unsigned.ipa
 a1781e1eeb93b2bcba3ffd0fff684a83e14bc8e5d36b736f66d76d640c6f2ac3  Hawei-iOS-2.15.2-29-unsigned.ipa
 06be5ce935e720d60321e68e1b6d17ca9d8887037b5322d45a5dfa83f4cd2bce  Hawei-iOS-2.12.2-28-unsigned.ipa
